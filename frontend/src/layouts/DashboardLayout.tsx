@@ -7,11 +7,8 @@ import {
   Bell,
   Building2,
   Clock,
-  CreditCard,
-  FileText,
   FlaskConical,
   GitFork,
-  HelpCircle,
   History,
   LayoutDashboard,
   LogOut,
@@ -24,7 +21,6 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { IS_DEMO_MODE } from '../lib/firebase';
 
 interface Props {
   systemHealth: 'healthy' | 'degraded' | 'critical';
@@ -46,11 +42,8 @@ const navItems = [
   { to: '/incidents', label: 'Incident History', icon: History },
   { to: '/integrations', label: 'Integrations (OTLP)', icon: Plug, perm: 'integrations:view' },
   { to: '/team', label: 'Team & Members', icon: Users, perm: 'team:view' },
-  { to: '/audit-logs', label: 'Audit Logs', icon: FileText, perm: 'audit_logs:view' },
-  { to: '/subscription', label: 'Subscription', icon: CreditCard, perm: 'subscription:manage' },
   { to: '/settings', label: 'Settings', icon: Settings },
   { to: '/help', label: 'Help', icon: MessageSquare },
-  { to: '/faq', label: 'F&Q', icon: HelpCircle },
 ];
 
 export const DashboardLayout: React.FC<Props> = ({
@@ -71,7 +64,6 @@ export const DashboardLayout: React.FC<Props> = ({
 
   const visibleNavItems = navItems.filter((item) => {
     if (item.demoOnly && !isDemoWorkspace) return false;
-    if (item.to === '/subscription' && IS_DEMO_MODE) return false;
     if (item.hideForRoles && activeWorkspace && item.hideForRoles.includes(activeWorkspace.role)) return false;
     if (item.perm && !hasPermission(item.perm)) return false;
     return true;

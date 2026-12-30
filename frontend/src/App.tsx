@@ -5,9 +5,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { useAppSettings } from './hooks/useAppSettings';
 import { IS_DEMO_MODE } from './lib/firebase';
 import { DashboardLayout } from './layouts/DashboardLayout';
-import { AuditLogsPage } from './pages/AuditLogsPage';
 import { ConnectInfrastructurePage } from './pages/ConnectInfrastructurePage';
-import { FaqPage } from './pages/FaqPage';
 import { FaultLabPage } from './pages/FaultLabPage';
 import { HelpPage } from './pages/HelpPage';
 import { IncidentsPage } from './pages/IncidentsPage';
@@ -15,7 +13,6 @@ import { MetricsPage } from './pages/MetricsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { RootCausePage } from './pages/RootCausePage';
 import { SettingsPage } from './pages/SettingsPage';
-import { SubscriptionPage } from './pages/SubscriptionPage';
 import { TeamPage } from './pages/TeamPage';
 import { TimelinePage } from './pages/TimelinePage';
 import { TopologyPage } from './pages/TopologyPage';
@@ -122,28 +119,14 @@ const AppRoutes: React.FC = () => {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/audit-logs"
-          element={
-            <ProtectedRoute permission="audit_logs:view">
-              <AuditLogsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/subscription"
-          element={
-            <ProtectedRoute permission="subscription:manage" allowPendingPlan>
-              <SubscriptionPage />
-            </ProtectedRoute>
-          }
-        />
+        <Route path="/audit-logs" element={<Navigate to="/settings?tab=audit-logs" replace />} />
+        <Route path="/subscription" element={<Navigate to="/settings?tab=subscription" replace />} />
         <Route
           path="/settings"
           element={<SettingsPage settings={settings} onUpdate={updateSetting} onReset={resetSettings} />}
         />
         <Route path="/help" element={<HelpPage />} />
-        <Route path="/faq" element={<FaqPage />} />
+        <Route path="/faq" element={<Navigate to="/settings?tab=faq" replace />} />
       </Route>
 
       <Route path="/" element={<Navigate to="/dashboard" replace />} />

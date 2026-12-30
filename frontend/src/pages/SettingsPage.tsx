@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Bell,
   Check,
+  CreditCard,
+  FileText,
   HelpCircle,
   MessageSquare,
   Monitor,
@@ -13,7 +15,12 @@ import {
   Sliders,
   Sun,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { IS_DEMO_MODE } from '../lib/firebase';
 import type { AppSettings, ThemePreset } from '../hooks/useAppSettings';
+import { AuditLogsPage } from './AuditLogsPage';
+import { FaqPage } from './FaqPage';
+import { SubscriptionPage } from './SubscriptionPage';
 
 interface Props {
   settings: AppSettings;
@@ -21,9 +28,30 @@ interface Props {
   onReset: () => void;
 }
 
+type SettingsTab = 'general' | 'subscription' | 'audit-logs' | 'faq';
+
 export const SettingsPage: React.FC<Props> = ({ settings, onUpdate, onReset }) => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { hasPermission } = useAuth();
   const [savedBanner, setSavedBanner] = useState(false);
+
+  const canSubscription = !IS_DEMO_MODE && hasPermission('subscription:manage');
+  const canAuditLogs = hasPermission('audit_logs:view');
+
+  const rawTab = (searchParams.get('tab') as SettingsTab | null) || 'general';
+  const activeTab: SettingsTab =
+    rawTab === 'subscription' && canSubscription
+      ? 'subscription'
+      : rawTab === 'audit-logs' && canAuditLogs
+      ? 'audit-logs'
+      : rawTab === 'faq'
+      ? 'faq'
+      : 'general';
+
+  const setTab = (tab: SettingsTab) => {
+    setSearchParams(tab === 'general' ? {} : { tab });
+  };
 
   const handleChange = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     onUpdate(key, value);
@@ -31,18 +59,26 @@ export const SettingsPage: React.FC<Props> = ({ settings, onUpdate, onReset }) =
     setTimeout(() => setSavedBanner(false), 2000);
   };
 
+  const tabs: { id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }>; visible: boolean }[] = [
+    { id: 'general', label: 'General', icon: Sliders, visible: true },
+    { id: 'subscription', label: 'Subscription', icon: CreditCard, visible: canSubscription },
+    { id: 'audit-logs', label: 'Audit Logs', icon: FileText, visible: canAuditLogs },
+    { id: 'faq', label: 'F&Q', icon: HelpCircle, visible: true },
+  ];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-white">Website Settings</h1>
+          <h1 className="text-2xl font-bold text-white">Settings</h1>
           <p className="text-sm text-slate-400">
-            Customize appearance, theme, notifications, auto-refresh, and quick access to Help &amp; F&amp;Q
+            Customize appearance, notifications, subscription, audit logs, and F&amp;Q
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          {savedBanner && (
+        {activeTab === 'general' && (
+          <div className="flex items-center gap-3">
+            {savedBanner && (
             <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-400">
               <Check className="h-3.5 w-3.5" />
               Preferences saved
@@ -61,8 +97,39 @@ export const SettingsPage: React.FC<Props> = ({ settings, onUpdate, onReset }) =
             Reset to Defaults
           </button>
         </div>
+        )}
       </div>
 
+      {/* Settings Sub-Navigation Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+        {tabs
+          .filter((t) => t.visible)
+          .map((t) => {
+            const Icon = t.icon;
+            const isActive = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+                  isActive
+                    ? 'bg-blue-600 text-white'
+                    : 'border border-slate-800 bg-[#172033] text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {t.label}
+              </button>
+            );
+          })}
+      </div>
+
+      {activeTab === 'subscription' && <SubscriptionPage />}
+      {activeTab === 'audit-logs' && <AuditLogsPage />}
+      {activeTab === 'faq' && <FaqPage />}
+
+      {activeTab === 'general' && (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Theme & Appearance */}
         <div className="rounded-xl border border-slate-800 bg-[#172033] p-5">
@@ -204,7 +271,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onUpdate, onReset }) =
 
             <button
               type="button"
-              onClick={() => navigate('/faq')}
+              onClick={() => setTab('faq')}
               className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-[#0B1120] p-3 text-left transition hover:border-blue-500/50"
             >
               <div className="flex items-center gap-3">
@@ -234,6 +301,7 @@ export const SettingsPage: React.FC<Props> = ({ settings, onUpdate, onReset }) =
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

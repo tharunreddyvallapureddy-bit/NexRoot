@@ -34,7 +34,8 @@ export function useLiveTelemetryStream(onEvent: (event: LiveTelemetryEvent) => v
       try {
         const token = await firebaseUser.getIdToken();
         if (cancelled) return;
-        const url = `/api/telemetry/stream?token=${encodeURIComponent(token)}&org_id=${encodeURIComponent(
+        const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
+        const url = `${apiBase}/telemetry/stream?token=${encodeURIComponent(token)}&org_id=${encodeURIComponent(
           activeWorkspace.organization_id
         )}`;
         es = new EventSource(url);

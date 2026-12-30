@@ -18,11 +18,16 @@ export const RootCausePage: React.FC<{ onRefreshGlobal: () => void }> = ({ onRef
     setLoading(true);
     try {
       const list = await nexrootApi.getIncidents();
-      setIncidents(list);
-      const idToLoad = targetId || (list.length > 0 ? list[0].incident_id : null);
+      const openList = list.filter((inc) => inc.status === 'open');
+      setIncidents(openList);
+      const idToLoad = targetId || (openList.length > 0 ? openList[0].incident_id : null);
       if (idToLoad) {
         const detail = await nexrootApi.getIncidentAnalysis(idToLoad);
-        setAnalysis(detail);
+        if (!targetId && detail.incident.status !== 'open') {
+          setAnalysis(null);
+        } else {
+          setAnalysis(detail);
+        }
       } else {
         setAnalysis(null);
       }
@@ -37,10 +42,13 @@ export const RootCausePage: React.FC<{ onRefreshGlobal: () => void }> = ({ onRef
 
   useLiveTelemetryStream((ev) => {
     if (ev.type === 'incident_detected' && ev.incident_id) {
+      setSearchParams({ incident: ev.incident_id });
       loadIncidents(ev.incident_id);
       onRefreshGlobal();
     } else if (ev.type === 'incident_resolved') {
-      loadIncidents(selectedId);
+      setSearchParams({});
+      setAnalysis(null);
+      loadIncidents(null);
       onRefreshGlobal();
     }
   });

@@ -1,3 +1,4 @@
+import json
 import os
 import threading
 from pathlib import Path
@@ -67,14 +68,18 @@ def init_firebase_admin() -> None:
                 raise RuntimeError(
                     "Live mode requires a real NEXROOT_FIREBASE_PROJECT_ID (cannot be 'demo-nexroot')."
                 )
+            cred_json = os.getenv("NEXROOT_FIREBASE_CREDENTIALS_JSON", "").strip()
             cred_path = settings.firebase_credentials_path
-            if not cred_path or not Path(cred_path).exists():
+            if cred_json:
+                cred = credentials.Certificate(json.loads(cred_json))
+            elif cred_path and Path(cred_path).exists():
+                cred = credentials.Certificate(cred_path)
+            else:
                 raise RuntimeError(
-                    "Live mode requires NEXROOT_FIREBASE_CREDENTIALS_PATH pointing to a valid Firebase service account JSON file."
+                    "Live mode requires NEXROOT_FIREBASE_CREDENTIALS_JSON or NEXROOT_FIREBASE_CREDENTIALS_PATH pointing to a valid Firebase service account JSON."
                 )
 
             if not firebase_admin._apps:
-                cred = credentials.Certificate(cred_path)
                 firebase_admin.initialize_app(cred, options={"projectId": settings.firebase_project_id})
             _firestore_client = firestore.client()
 

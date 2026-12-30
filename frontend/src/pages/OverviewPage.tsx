@@ -23,14 +23,13 @@ import { nexrootApi } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream';
 import type { OverviewResponse, ServiceMetricPoint } from '../types/api';
-import { StatusBadge } from '../components/StatusBadge';
 
 interface Props {
   searchQuery: string;
   onRefreshGlobal: () => void;
 }
 
-export const OverviewPage: React.FC<Props> = ({ searchQuery, onRefreshGlobal }) => {
+export const OverviewPage: React.FC<Props> = ({ onRefreshGlobal }) => {
   const navigate = useNavigate();
   const { isDemoWorkspace } = useAuth();
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -74,10 +73,6 @@ export const OverviewPage: React.FC<Props> = ({ searchQuery, onRefreshGlobal }) 
       setBusyMsg(null);
     }
   };
-
-  const filteredServices = (overview?.services || []).filter((s) =>
-    s.name.toLowerCase().includes(searchQuery.toLowerCase())
-  );
 
   const chartData = metrics.map((m) => ({
     time: new Date(m.timestamp).toLocaleTimeString([], { hour12: false }),
@@ -226,79 +221,6 @@ export const OverviewPage: React.FC<Props> = ({ searchQuery, onRefreshGlobal }) 
             </ResponsiveContainer>
           </div>
         )}
-      </div>
-
-      {/* Service Health Table + Recent Incidents */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        <div className="rounded-xl border border-slate-800 bg-[#172033] p-5 xl:col-span-2">
-          <h2 className="mb-4 text-base font-semibold text-white">Service Health & Latency Split</h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-800 text-xs uppercase text-slate-400">
-                  <th className="pb-3 pr-4">Service</th>
-                  <th className="pb-3 pr-4">Status</th>
-                  <th className="pb-3 pr-4 text-right">Response</th>
-                  <th className="pb-3 pr-4 text-right">Local</th>
-                  <th className="pb-3 pr-4 text-right">Waiting</th>
-                  <th className="pb-3 text-right">Error Rate</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {filteredServices.map((svc) => (
-                  <tr key={svc.name} className="hover:bg-slate-800/40">
-                    <td className="py-3 pr-4 font-medium text-white">{svc.name}</td>
-                    <td className="py-3 pr-4">
-                      <StatusBadge status={svc.health_status} />
-                    </td>
-                    <td className="py-3 pr-4 text-right text-slate-200">{svc.avg_response_time_ms.toFixed(1)} ms</td>
-                    <td className="py-3 pr-4 text-right text-emerald-400">{svc.avg_local_processing_ms.toFixed(1)} ms</td>
-                    <td className="py-3 pr-4 text-right text-amber-400">{svc.avg_waiting_time_ms.toFixed(1)} ms</td>
-                    <td className="py-3 text-right text-slate-300">{(svc.error_rate * 100).toFixed(2)}%</td>
-                  </tr>
-                ))}
-                {filteredServices.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-8 text-center text-slate-400">
-                      No services discovered yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-800 bg-[#172033] p-5">
-          <h2 className="mb-4 text-base font-semibold text-white">Recent Incidents</h2>
-          <div className="space-y-3">
-            {(overview?.recent_incidents || []).map((inc) => (
-              <button
-                key={inc.incident_id}
-                type="button"
-                onClick={() => navigate(`/root-cause?incident=${inc.incident_id}`)}
-                className="w-full rounded-lg border border-slate-800 bg-[#0B1120]/70 p-3.5 text-left transition hover:border-blue-500/50"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-semibold text-blue-400">{inc.incident_id}</span>
-                  <StatusBadge status={inc.severity} />
-                </div>
-                <div className="mt-1.5 text-sm font-medium text-white">
-                  Suspected: {inc.primary_root_cause || 'Inconclusive'}
-                </div>
-                <div className="mt-1 flex items-center justify-between text-xs text-slate-400">
-                  <span>{inc.started_at.slice(0, 19).replace('T', ' ')}</span>
-                  <StatusBadge status={inc.status} />
-                </div>
-              </button>
-            ))}
-            {(overview?.recent_incidents || []).length === 0 && (
-              <div className="py-8 text-center text-sm text-slate-400">
-                No incidents recorded. System operating normally.
-              </div>
-            )}
-          </div>
-        </div>
       </div>
     </div>
   );
