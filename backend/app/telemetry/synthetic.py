@@ -163,6 +163,7 @@ def generate_error_trace(base_time_ns: Optional[int] = None) -> List[SpanIn]:
 def seed_synthetic_traces(
     count: int = 5,
     include_error_trace: bool = False,
+    organization_id: str = "DEFAULT",
     db_path: Optional[str] = None,
 ) -> TraceIngestResponse:
     """Generate and ingest synthetic traces marked with telemetry_source='synthetic'."""
@@ -175,4 +176,9 @@ def seed_synthetic_traces(
         else:
             all_spans.extend(generate_normal_trace(t_ns))
 
-    return ingest_spans(all_spans, telemetry_source="synthetic", db_path=db_path)
+    return ingest_spans(
+        all_spans,
+        telemetry_source="synthetic",
+        organization_id=organization_id,
+        db_path=db_path,
+    )

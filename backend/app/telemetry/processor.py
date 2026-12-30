@@ -28,6 +28,7 @@ def _ns_to_iso(ns: int) -> str:
 def ingest_spans(
     spans: List[SpanIn],
     telemetry_source: TelemetrySource = "real",
+    organization_id: str = "DEFAULT",
     db_path: Optional[str] = None,
 ) -> TraceIngestResponse:
     """Group incoming spans by trace_id, validate, extract dependencies/metrics, and store in SQLite."""
@@ -60,11 +61,12 @@ def ingest_spans(
             conn.execute(
                 """
                 INSERT INTO traces (
-                    trace_id, root_service, root_operation, start_time_ns, end_time_ns,
+                    trace_id, organization_id, root_service, root_operation, start_time_ns, end_time_ns,
                     duration_ms, span_count, error_count, status, is_complete,
                     completeness_score, missing_span_notes, telemetry_source
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(trace_id) DO UPDATE SET
+                    organization_id = excluded.organization_id,
                     root_service = excluded.root_service,
                     root_operation = excluded.root_operation,
                     start_time_ns = excluded.start_time_ns,
@@ -80,6 +82,7 @@ def ingest_spans(
                 """,
                 (
                     trace_id,
+                    organization_id,
                     root_span.service_name or "unknown",
                     root_span.operation_name,
                     trace_start_ns,
@@ -113,13 +116,14 @@ def ingest_spans(
                 conn.execute(
                     """
                     INSERT INTO spans (
-                        span_id, trace_id, parent_span_id, service_name, operation_name,
+                        span_id, trace_id, organization_id, parent_span_id, service_name, operation_name,
                         start_time_ns, end_time_ns, duration_ms, local_processing_ms,
                         waiting_time_ms, inferred_waiting_ms, status, error_message,
                         attributes_json, telemetry_source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(span_id) DO UPDATE SET
                         trace_id = excluded.trace_id,
+                        organization_id = excluded.organization_id,
                         parent_span_id = excluded.parent_span_id,
                         service_name = excluded.service_name,
                         operation_name = excluded.operation_name,
@@ -137,6 +141,7 @@ def ingest_spans(
                     (
                         span.span_id,
                         span.trace_id,
+                        organization_id,
                         span.parent_span_id,
                         svc_name,
                         span.operation_name,
@@ -179,10 +184,10 @@ def ingest_spans(
                         conn.execute(
                             """
                             INSERT INTO service_dependencies (
-                                source_service, target_service, call_count, error_count,
+                                organization_id, source_service, target_service, call_count, error_count,
                                 avg_latency_ms, telemetry_source, last_observed_at
-                            ) VALUES (?, ?, 1, ?, ?, ?, ?)
-                            ON CONFLICT(source_service, target_service, telemetry_source) DO UPDATE SET
+                            ) VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+                            ON CONFLICT(organization_id, source_service, target_service, telemetry_source) DO UPDATE SET
                                 avg_latency_ms = (
                                     (service_dependencies.avg_latency_ms * service_dependencies.call_count) + excluded.avg_latency_ms
                                 ) / (service_dependencies.call_count + 1),
@@ -191,6 +196,7 @@ def ingest_spans(
                                 last_observed_at = excluded.last_observed_at
                             """,
                             (
+                                organization_id,
                                 parent_svc,
                                 svc_name,
                                 is_err,
@@ -215,11 +221,11 @@ def ingest_spans(
                 conn.execute(
                     """
                     INSERT INTO services (
-                        name, display_name, avg_response_time_ms, avg_local_processing_ms,
+                        organization_id, name, display_name, avg_response_time_ms, avg_local_processing_ms,
                         avg_waiting_time_ms, error_rate, cpu_usage, memory_usage,
                         last_seen_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-                    ON CONFLICT(name) DO UPDATE SET
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                    ON CONFLICT(organization_id, name) DO UPDATE SET
                         avg_response_time_ms = excluded.avg_response_time_ms,
                         avg_local_processing_ms = excluded.avg_local_processing_ms,
                         avg_waiting_time_ms = excluded.avg_waiting_time_ms,
@@ -230,6 +236,7 @@ def ingest_spans(
                         updated_at = datetime('now')
                     """,
                     (
+                        organization_id,
                         svc_name,
                         svc_name.replace("-", " ").title(),
                         avg_dur,
@@ -245,12 +252,13 @@ def ingest_spans(
                 conn.execute(
                     """
                     INSERT INTO service_metrics (
-                        service_name, timestamp, response_time_ms, local_processing_ms,
+                        organization_id, service_name, timestamp, response_time_ms, local_processing_ms,
                         waiting_time_ms, error_rate, request_count, cpu_usage, memory_usage,
                         telemetry_source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
+                        organization_id,
                         svc_name,
                         ts_iso,
                         avg_dur,
@@ -290,6 +298,8 @@ def list_traces(
     telemetry_source: Optional[str] = None,
     is_complete: Optional[bool] = None,
     service_name: Optional[str] = None,
+    organization_id: Optional[str] = None,
+    allowed_services: Optional[List[str]] = None,
     limit: int = 50,
     offset: int = 0,
     db_path: Optional[str] = None,
@@ -298,6 +308,17 @@ def list_traces(
     clauses: List[str] = []
     params: List[Any] = []
 
+    if organization_id:
+        clauses.append("t.organization_id = ?")
+        params.append(organization_id)
+    if allowed_services is not None:
+        if not allowed_services:
+            return []
+        placeholders = ",".join("?" for _ in allowed_services)
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM spans s WHERE s.trace_id = t.trace_id AND s.service_name IN ({placeholders}))"
+        )
+        params.extend(allowed_services)
     if status:
         clauses.append("t.status = ?")
         params.append(status)
@@ -347,12 +368,22 @@ def list_traces(
     ]
 
 
-def get_trace_detail(trace_id: str, db_path: Optional[str] = None) -> Optional[TraceDetailOut]:
+def get_trace_detail(
+    trace_id: str,
+    organization_id: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> Optional[TraceDetailOut]:
     """Fetch a single trace and its ordered spans."""
     with db_session(db_path) as conn:
-        trace_row = conn.execute(
-            "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
-        ).fetchone()
+        if organization_id:
+            trace_row = conn.execute(
+                "SELECT * FROM traces WHERE trace_id = ? AND organization_id = ?",
+                (trace_id, organization_id),
+            ).fetchone()
+        else:
+            trace_row = conn.execute(
+                "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
+            ).fetchone()
         if not trace_row:
             return None
 

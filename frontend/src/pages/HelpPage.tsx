@@ -1,25 +1,28 @@
 import React, { useState } from 'react';
-import { Bot, Send, Sparkles, User } from 'lucide-react';
+import { Bot, Send, Sparkles, ThumbsUp, User } from 'lucide-react';
 import { nexrootApi } from '../services/api';
 
 interface ChatMessage {
   role: 'assistant' | 'user';
   text: string;
+  question?: string;
   suggestions?: string[];
+  trainedInfo?: string;
+  liked?: boolean;
 }
 
 const INITIAL_SUGGESTIONS = [
-  'What is the current system status?',
-  'How does local vs waiting time work?',
-  'How is the root-cause score calculated?',
-  'How do I use the Fault Injection Lab?',
+  'What is my current workspace health and latest incident?',
+  'How does local processing vs waiting time work?',
+  'How do I connect OpenTelemetry in Production?',
+  'How is the root-cause ranking score calculated?',
 ];
 
 export const HelpPage: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: 'assistant',
-      text: "Hello! I'm the NexRoot AI ChatBot. Ask me about your live microservice health, active incidents, root-cause scoring, or how to use any feature in NexRoot.",
+      text: "Hello! I'm the NexRoot Self-Learning AI Assistant. Ask me any question about your live workspace, microservices, incidents, OpenTelemetry setup, RBAC, or root-cause analysis — I automatically learn from every question asked.",
       suggestions: INITIAL_SUGGESTIONS,
     },
   ]);
@@ -38,14 +41,20 @@ export const HelpPage: React.FC = () => {
       const res = await nexrootApi.sendHelpChat(trimmed);
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: res.reply, suggestions: res.suggestions },
+        {
+          role: 'assistant',
+          text: res.reply,
+          question: trimmed,
+          suggestions: res.suggestions,
+          trainedInfo: `Model Corpus: ${res.corpus_size} entries (${res.learned_questions} learned)`,
+        },
       ]);
     } catch {
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          text: 'Unable to reach the NexRoot backend at /api/help/chat. Please make sure uvicorn is running on port 8000.',
+          text: 'Unable to reach the NexRoot AI endpoint at /api/help/chat.',
         },
       ]);
     } finally {
@@ -53,20 +62,28 @@ export const HelpPage: React.FC = () => {
     }
   };
 
+  const handleHelpful = async (idx: number) => {
+    const msg = messages[idx];
+    if (!msg.question || msg.liked) return;
+    await nexrootApi.sendHelpFeedback(msg.question, msg.text);
+    setMessages((prev) =>
+      prev.map((m, i) => (i === idx ? { ...m, liked: true } : m))
+    );
+  };
+
   return (
     <div className="flex h-[calc(100vh-7rem)] flex-col gap-4">
       <div>
         <h1 className="flex items-center gap-2 text-2xl font-bold text-white">
           <Sparkles className="h-6 w-6 text-blue-400" />
-          Help — AI ChatBot
+          Help — Self-Learning AI ChatBot
         </h1>
         <p className="text-sm text-slate-400">
-          Interactive AI assistant grounded in live NexRoot telemetry, incidents, and platform documentation
+          Trained on NexRoot research + live workspace telemetry; automatically learns as users ask more questions
         </p>
       </div>
 
       <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#172033]">
-        {/* Chat Messages */}
         <div className="flex-1 space-y-4 overflow-y-auto p-5">
           {messages.map((m, idx) => (
             <div
@@ -87,6 +104,23 @@ export const HelpPage: React.FC = () => {
                 }`}
               >
                 <div className="whitespace-pre-wrap">{m.text}</div>
+                {m.trainedInfo && (
+                  <div className="mt-2 flex items-center justify-between border-t border-slate-800 pt-2 text-[11px] text-slate-400">
+                    <span>{m.trainedInfo}</span>
+                    {m.question && (
+                      <button
+                        type="button"
+                        onClick={() => handleHelpful(idx)}
+                        className={`flex items-center gap-1 rounded px-2 py-0.5 ${
+                          m.liked ? 'text-emerald-400' : 'hover:text-blue-400'
+                        }`}
+                      >
+                        <ThumbsUp className="h-3 w-3" />
+                        {m.liked ? 'Reinforced' : 'Helpful'}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {m.suggestions && m.suggestions.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-800 pt-2.5">
                     {m.suggestions.map((s) => (
@@ -111,11 +145,10 @@ export const HelpPage: React.FC = () => {
             </div>
           ))}
           {sending && (
-            <div className="text-xs text-slate-400">NexRoot AI is analyzing...</div>
+            <div className="text-xs text-slate-400">NexRoot AI is analyzing and updating its model...</div>
           )}
         </div>
 
-        {/* Input Bar */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -127,7 +160,7 @@ export const HelpPage: React.FC = () => {
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask about active incidents, root-cause scoring, or how to use NexRoot..."
+            placeholder="Ask any question about NexRoot, your services, or incidents..."
             className="flex-1 rounded-lg border border-slate-700 bg-[#0B1120] px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
           />
           <button

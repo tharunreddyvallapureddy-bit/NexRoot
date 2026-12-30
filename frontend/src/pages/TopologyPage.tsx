@@ -14,6 +14,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { RefreshCw, X } from 'lucide-react';
 import { nexrootApi } from '../services/api';
+import { useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream';
 import type { TopologyNode, TopologyResponse } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -89,6 +90,10 @@ export const TopologyPage: React.FC<{ searchQuery: string }> = ({ searchQuery })
   useEffect(() => {
     loadTopology();
   }, []);
+
+  useLiveTelemetryStream(() => {
+    loadTopology();
+  });
 
   const { flowNodes, flowEdges } = useMemo(() => {
     if (!topology) return { flowNodes: [], flowEdges: [] };

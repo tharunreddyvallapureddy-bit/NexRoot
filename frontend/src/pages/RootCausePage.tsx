@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Cpu, Play, RotateCcw, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, Sparkles } from 'lucide-react';
 import { nexrootApi } from '../services/api';
+import { useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream';
 import type { IncidentAnalysisOut, IncidentOut } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -10,12 +11,6 @@ export const RootCausePage: React.FC<{ onRefreshGlobal: () => void }> = ({ onRef
   const [incidents, setIncidents] = useState<IncidentOut[]>([]);
   const [analysis, setAnalysis] = useState<IncidentAnalysisOut | null>(null);
   const [loading, setLoading] = useState(false);
-
-  // Interactive Incident Replay state
-  const [dbMs, setDbMs] = useState(900);
-  const [payMs, setPayMs] = useState(40);
-  const [ordMs, setOrdMs] = useState(50);
-  const [replaying, setReplaying] = useState(false);
 
   const selectedId = searchParams.get('incident');
 
@@ -40,31 +35,15 @@ export const RootCausePage: React.FC<{ onRefreshGlobal: () => void }> = ({ onRef
     loadIncidents(selectedId);
   }, [selectedId]);
 
-  const runReplay = async (
-    scenarioName: string,
-    latencies: Record<string, number>,
-    reset = false
-  ) => {
-    setReplaying(true);
-    try {
-      const res = await nexrootApi.replayIncident({
-        scenario_name: scenarioName,
-        service_latencies: latencies,
-        reset,
-      });
+  useLiveTelemetryStream((ev) => {
+    if (ev.type === 'incident_detected' && ev.incident_id) {
+      loadIncidents(ev.incident_id);
       onRefreshGlobal();
-      if (res.analysis) {
-        setAnalysis(res.analysis);
-        setSearchParams({ incident: res.analysis.incident.incident_id });
-        const list = await nexrootApi.getIncidents();
-        setIncidents(list);
-      } else {
-        await loadIncidents(null);
-      }
-    } finally {
-      setReplaying(false);
+    } else if (ev.type === 'incident_resolved') {
+      loadIncidents(selectedId);
+      onRefreshGlobal();
     }
-  };
+  });
 
   return (
     <div className="space-y-6">
@@ -72,132 +51,30 @@ export const RootCausePage: React.FC<{ onRefreshGlobal: () => void }> = ({ onRef
         <div>
           <h1 className="text-2xl font-bold text-white">Root Cause Analysis</h1>
           <p className="text-sm text-slate-400">
-            Explainable multi-signal root-cause ranking and interactive incident replay
+            Real-time automatic anomaly detection & explainable multi-signal root-cause ranking
           </p>
         </div>
 
-        {incidents.length > 0 && (
-          <select
-            value={analysis?.incident.incident_id || ''}
-            onChange={(e) => setSearchParams({ incident: e.target.value })}
-            className="rounded-lg border border-slate-700 bg-[#172033] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
-          >
-            {incidents.map((inc) => (
-              <option key={inc.incident_id} value={inc.incident_id}>
-                {inc.incident_id} — {inc.primary_root_cause || 'Inconclusive'} ({inc.severity})
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-
-      {/* Interactive Incident Replay Bar */}
-      <div className="rounded-xl border border-slate-800 bg-[#172033] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-white">Interactive Incident Replay</h2>
-            <p className="text-xs text-slate-400">
-              Simulate service processing bottlenecks through the live FastAPI + NetworkX + Z-score pipeline
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={replaying}
-              onClick={() => {
-                setDbMs(900);
-                setPayMs(40);
-                setOrdMs(50);
-                runReplay('Scenario A: Database Bottleneck', {
-                  'database-service': 900,
-                  'payment-service': 40,
-                  'order-service': 50,
-                });
-              }}
-              className="rounded-lg border border-blue-500/40 bg-blue-600/15 px-3 py-1.5 text-xs font-medium text-blue-300 hover:bg-blue-600/25"
+        <div className="flex flex-wrap items-center gap-3">
+          {incidents.length > 0 && (
+            <select
+              value={analysis?.incident.incident_id || ''}
+              onChange={(e) => setSearchParams({ incident: e.target.value })}
+              className="rounded-lg border border-slate-700 bg-[#172033] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
             >
-              Scenario A: Database Bottleneck
-            </button>
-            <button
-              type="button"
-              disabled={replaying}
-              onClick={() => {
-                setDbMs(45);
-                setPayMs(900);
-                setOrdMs(50);
-                runReplay('Scenario B: Payment Bottleneck', {
-                  'database-service': 45,
-                  'payment-service': 900,
-                  'order-service': 50,
-                });
-              }}
-              className="rounded-lg border border-purple-500/40 bg-purple-600/15 px-3 py-1.5 text-xs font-medium text-purple-300 hover:bg-purple-600/25"
-            >
-              Scenario B: Payment Bottleneck
-            </button>
-            <button
-              type="button"
-              disabled={replaying}
-              onClick={() => runReplay('Reset', {}, true)}
-              className="flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-4">
-          <div>
-            <label className="text-xs text-slate-400">Database Local (ms)</label>
-            <input
-              type="number"
-              value={dbMs}
-              onChange={(e) => setDbMs(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-1.5 text-sm text-white"
-            />
-          </div>
-          <div>
-            <label className="text-xs text-slate-400">Payment Local (ms)</label>
-            <input
-              type="number"
-              value={payMs}
-              onChange={(e) => setPayMs(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-1.5 text-sm text-white"
-            />
-          </div>
-          <div>
-            <label className="text-xs text-slate-400">Order Local (ms)</label>
-            <input
-              type="number"
-              value={ordMs}
-              onChange={(e) => setOrdMs(Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-1.5 text-sm text-white"
-            />
-          </div>
-          <div className="flex items-end">
-            <button
-              type="button"
-              disabled={replaying}
-              onClick={() =>
-                runReplay('Custom Replay Scenario', {
-                  'database-service': dbMs,
-                  'payment-service': payMs,
-                  'order-service': ordMs,
-                })
-              }
-              className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
-            >
-              <Play className="h-3.5 w-3.5" />
-              {replaying ? 'Replaying...' : 'Execute Custom Replay'}
-            </button>
-          </div>
+              {incidents.map((inc) => (
+                <option key={inc.incident_id} value={inc.incident_id}>
+                  {inc.incident_id} — {inc.primary_root_cause || 'Inconclusive'} ({inc.severity})
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 
       {!analysis && !loading && (
         <div className="rounded-xl border border-slate-800 bg-[#172033] p-8 text-center text-sm text-slate-400">
-          No incident selected or detected yet. Use Interactive Incident Replay above or Fault Injection Lab to trigger an investigation.
+          No anomalies or incidents detected yet. NexRoot is actively tracking incoming OpenTelemetry traces in real time and will surface root-cause rankings automatically if degradation occurs.
         </div>
       )}
 

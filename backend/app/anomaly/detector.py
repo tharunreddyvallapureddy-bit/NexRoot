@@ -37,6 +37,7 @@ def _safe_z_score(
 def update_historical_baselines(
     service_names: Optional[List[str]] = None,
     telemetry_source: Optional[str] = None,
+    organization_id: str = "DEFAULT",
     window_size: int = 200,
     db_path: Optional[str] = None,
 ) -> Dict[str, Dict]:
@@ -47,7 +48,10 @@ def update_historical_baselines(
         if service_names:
             targets = service_names
         else:
-            rows = conn.execute("SELECT name FROM services ORDER BY name ASC").fetchall()
+            rows = conn.execute(
+                "SELECT name FROM services WHERE organization_id = ? ORDER BY name ASC",
+                (organization_id,),
+            ).fetchall()
             targets = [r["name"] for r in rows]
 
         for svc in targets:
@@ -56,22 +60,22 @@ def update_historical_baselines(
                     """
                     SELECT response_time_ms, local_processing_ms, waiting_time_ms, error_rate
                     FROM service_metrics
-                    WHERE service_name = ? AND telemetry_source = ?
+                    WHERE organization_id = ? AND service_name = ? AND telemetry_source = ?
                     ORDER BY timestamp DESC
                     LIMIT ?
                     """,
-                    (svc, telemetry_source, window_size),
+                    (organization_id, svc, telemetry_source, window_size),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     """
                     SELECT response_time_ms, local_processing_ms, waiting_time_ms, error_rate
                     FROM service_metrics
-                    WHERE service_name = ?
+                    WHERE organization_id = ? AND service_name = ?
                     ORDER BY timestamp DESC
                     LIMIT ?
                     """,
-                    (svc, window_size),
+                    (organization_id, svc, window_size),
                 ).fetchall()
 
             if not rows:
@@ -101,12 +105,12 @@ def update_historical_baselines(
             conn.execute(
                 """
                 INSERT INTO historical_baselines (
-                    service_name, sample_count, mean_local_ms, std_local_ms,
+                    organization_id, service_name, sample_count, mean_local_ms, std_local_ms,
                     median_local_ms, p95_local_ms, p99_local_ms,
                     mean_response_ms, std_response_ms, mean_waiting_ms, std_waiting_ms,
                     mean_error_rate, std_error_rate, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-                ON CONFLICT(service_name) DO UPDATE SET
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                ON CONFLICT(organization_id, service_name) DO UPDATE SET
                     sample_count = excluded.sample_count,
                     mean_local_ms = excluded.mean_local_ms,
                     std_local_ms = excluded.std_local_ms,
@@ -122,6 +126,7 @@ def update_historical_baselines(
                     updated_at = datetime('now')
                 """,
                 (
+                    organization_id,
                     stats["service_name"],
                     stats["sample_count"],
                     stats["mean_local_ms"],
@@ -147,6 +152,7 @@ def detect_anomalies(
     min_samples: Optional[int] = None,
     telemetry_source: Optional[str] = None,
     incident_id: Optional[str] = None,
+    organization_id: str = "DEFAULT",
     persist: bool = True,
     db_path: Optional[str] = None,
 ) -> List[DetectedAnomaly]:
@@ -158,9 +164,15 @@ def detect_anomalies(
     with db_session(db_path) as conn:
         baselines = {
             r["service_name"]: dict(r)
-            for r in conn.execute("SELECT * FROM historical_baselines").fetchall()
+            for r in conn.execute(
+                "SELECT * FROM historical_baselines WHERE organization_id = ?",
+                (organization_id,),
+            ).fetchall()
         }
-        services = conn.execute("SELECT * FROM services ORDER BY name ASC").fetchall()
+        services = conn.execute(
+            "SELECT * FROM services WHERE organization_id = ? ORDER BY name ASC",
+            (organization_id,),
+        ).fetchall()
 
         for svc_row in services:
             svc = svc_row["name"]
@@ -174,19 +186,19 @@ def detect_anomalies(
                 recent_rows = conn.execute(
                     """
                     SELECT * FROM service_metrics
-                    WHERE service_name = ? AND telemetry_source = ?
+                    WHERE organization_id = ? AND service_name = ? AND telemetry_source = ?
                     ORDER BY id DESC LIMIT 20
                     """,
-                    (svc, telemetry_source),
+                    (organization_id, svc, telemetry_source),
                 ).fetchall()
             else:
                 recent_rows = conn.execute(
                     """
                     SELECT * FROM service_metrics
-                    WHERE service_name = ?
+                    WHERE organization_id = ? AND service_name = ?
                     ORDER BY id DESC LIMIT 20
                     """,
-                    (svc,),
+                    (organization_id, svc),
                 ).fetchall()
 
             if not recent_rows:
@@ -290,10 +302,14 @@ def detect_anomalies(
                 )
                 # Only run if there is variance in history
                 if np.any(np.std(hist_features, axis=0) > 1e-6):
-                    clf = IsolationForest(contamination=0.1, random_state=42)
+                    clf = IsolationForest(contamination=0.01, random_state=42)
                     clf.fit(hist_features)
                     pred = int(clf.predict(latest_feature)[0])
-                    if pred == -1 and not svc_anomalies:
+                    is_actually_elevated = (
+                        float(latest["response_time_ms"]) > float(base["mean_response_ms"]) * 1.25
+                        or float(latest["error_rate"]) > float(base["mean_error_rate"]) + 0.02
+                    )
+                    if pred == -1 and is_actually_elevated and not svc_anomalies:
                         score_val = float(-clf.decision_function(latest_feature)[0])
                         svc_anomalies.append(
                             DetectedAnomaly(
@@ -320,9 +336,9 @@ def detect_anomalies(
                 """
                 UPDATE services
                 SET health_status = ?, anomaly_status = ?, updated_at = datetime('now')
-                WHERE name = ?
+                WHERE organization_id = ? AND name = ?
                 """,
-                (worst, anom_stat, svc),
+                (worst, anom_stat, organization_id, svc),
             )
 
             if persist:
@@ -330,12 +346,13 @@ def detect_anomalies(
                     conn.execute(
                         """
                         INSERT INTO anomalies (
-                            incident_id, service_name, anomaly_type, detected_at,
+                            organization_id, incident_id, service_name, anomaly_type, detected_at,
                             observed_value, baseline_value, z_score, severity,
                             details_json, telemetry_source
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
+                            organization_id,
                             incident_id,
                             a.service_name,
                             a.anomaly_type,

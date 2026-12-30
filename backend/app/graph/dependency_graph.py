@@ -14,6 +14,7 @@ from app.schemas.topology import (
 
 def build_dependency_graph(
     telemetry_source: Optional[str] = None,
+    organization_id: str = "DEFAULT",
     db_path: Optional[str] = None,
 ) -> nx.DiGraph:
     """Construct a NetworkX directed dependency graph from SQLite services & dependencies.
@@ -23,7 +24,10 @@ def build_dependency_graph(
     graph = nx.DiGraph()
 
     with db_session(db_path) as conn:
-        svc_rows = conn.execute("SELECT * FROM services ORDER BY name ASC").fetchall()
+        svc_rows = conn.execute(
+            "SELECT * FROM services WHERE organization_id = ? ORDER BY name ASC",
+            (organization_id,),
+        ).fetchall()
         for row in svc_rows:
             graph.add_node(
                 row["name"],
@@ -47,10 +51,10 @@ def build_dependency_graph(
                        SUM(error_count) AS error_count,
                        AVG(avg_latency_ms) AS avg_latency_ms
                 FROM service_dependencies
-                WHERE telemetry_source = ?
+                WHERE organization_id = ? AND telemetry_source = ?
                 GROUP BY source_service, target_service
                 """,
-                (telemetry_source,),
+                (organization_id, telemetry_source),
             ).fetchall()
         else:
             dep_rows = conn.execute(
@@ -60,8 +64,10 @@ def build_dependency_graph(
                        SUM(error_count) AS error_count,
                        AVG(avg_latency_ms) AS avg_latency_ms
                 FROM service_dependencies
+                WHERE organization_id = ?
                 GROUP BY source_service, target_service
-                """
+                """,
+                (organization_id,),
             ).fetchall()
 
         for dep in dep_rows:
@@ -155,10 +161,15 @@ def _compute_positions(graph: nx.DiGraph) -> Dict[str, Dict[str, float]]:
 
 def get_topology_data(
     telemetry_source: Optional[str] = None,
+    organization_id: str = "DEFAULT",
     db_path: Optional[str] = None,
 ) -> TopologyResponse:
     """Build React Flow-ready topology response from NetworkX graph and latest open incident."""
-    graph = build_dependency_graph(telemetry_source=telemetry_source, db_path=db_path)
+    graph = build_dependency_graph(
+        telemetry_source=telemetry_source,
+        organization_id=organization_id,
+        db_path=db_path,
+    )
     positions = _compute_positions(graph)
 
     root_cause_service: Optional[str] = None
@@ -169,10 +180,11 @@ def get_topology_data(
             """
             SELECT primary_root_cause, affected_services_json
             FROM incidents
-            WHERE status = 'open'
+            WHERE organization_id = ? AND status = 'open'
             ORDER BY started_at DESC
             LIMIT 1
-            """
+            """,
+            (organization_id,),
         ).fetchone()
         if inc:
             root_cause_service = inc["primary_root_cause"]

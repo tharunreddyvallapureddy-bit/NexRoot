@@ -7,6 +7,7 @@ def generate_investigation_summary(
     incident_id: str,
     analysis: RootCauseAnalysisResult,
     telemetry_source: str = "real",
+    organization_id: str = "DEFAULT",
     db_path: str | None = None,
 ) -> str:
     """Generate an evidence-based investigation summary from actual root-cause ranking outputs.
@@ -35,7 +36,11 @@ def generate_investigation_summary(
         return "\n".join(lines)
 
     primary = analysis.candidates[0]
-    graph = build_dependency_graph(telemetry_source=telemetry_source, db_path=db_path)
+    graph = build_dependency_graph(
+        telemetry_source=telemetry_source,
+        organization_id=organization_id,
+        db_path=db_path,
+    )
 
     direct_callers: List[str] = []
     indirect_callers: List[str] = []

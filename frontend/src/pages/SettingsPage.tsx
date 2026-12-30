@@ -112,9 +112,6 @@ export const SettingsPage: React.FC<Props> = ({ settings, onUpdate, onReset }) =
                 className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
               >
                 <option value="production">Production</option>
-                <option value="staging">Staging</option>
-                <option value="development">Development</option>
-                <option value="fault-lab">Fault Lab</option>
               </select>
             </div>
           </div>
@@ -128,25 +125,6 @@ export const SettingsPage: React.FC<Props> = ({ settings, onUpdate, onReset }) =
           </div>
 
           <div className="space-y-4">
-            <div>
-              <label className="text-xs font-medium text-slate-300">Dashboard Auto-Refresh</label>
-              <select
-                value={settings.autoRefreshSeconds}
-                onChange={(e) =>
-                  handleChange(
-                    'autoRefreshSeconds',
-                    Number(e.target.value) as AppSettings['autoRefreshSeconds']
-                  )
-                }
-                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
-              >
-                <option value={0}>Off (Manual refresh)</option>
-                <option value={10}>Every 10 seconds</option>
-                <option value={30}>Every 30 seconds</option>
-                <option value={60}>Every 60 seconds</option>
-              </select>
-            </div>
-
             <label className="flex cursor-pointer items-center justify-between rounded-lg border border-slate-800 bg-[#0B1120] p-3">
               <div className="flex items-center gap-2.5">
                 <Bell className="h-4 w-4 text-blue-400" />

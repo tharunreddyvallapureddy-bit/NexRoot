@@ -144,19 +144,20 @@ def process_otlp_payload(
     """Authenticate OTLP payload, deduplicate spans, discover services/deps, and ingest."""
     conn_info = authenticate_connection(authorization, db_path=db_path)
     connection_id = conn_info["connection_id"]
+    organization_id = conn_info.get("organization_id") or "DEFAULT"
     environment = conn_info["environment"]
 
     spans = parse_otlp_trace_payload(payload)
     if not spans:
         raise HTTPException(status_code=400, detail="No valid OTLP spans found in payload.")
 
-    # Deduplicate spans already stored in SQLite
+    # Deduplicate spans already stored in SQLite for this organization
     with db_session(db_path) as conn:
         existing_ids = {
             r["span_id"]
             for r in conn.execute(
-                f"SELECT span_id FROM spans WHERE span_id IN ({','.join('?' for _ in spans)})",
-                [s.span_id for s in spans],
+                f"SELECT span_id FROM spans WHERE organization_id = ? AND span_id IN ({','.join('?' for _ in spans)})",
+                [organization_id, *[s.span_id for s in spans]],
             ).fetchall()
         }
 
@@ -169,7 +170,12 @@ def process_otlp_payload(
             traces=[],
         )
 
-    ingest_res = ingest_spans(new_spans, telemetry_source="real", db_path=db_path)
+    ingest_res = ingest_spans(
+        new_spans,
+        telemetry_source="real",
+        organization_id=organization_id,
+        db_path=db_path,
+    )
     now_iso = datetime.now(timezone.utc).isoformat()
     span_map = {s.span_id: s for s in new_spans}
 
@@ -201,13 +207,13 @@ def process_otlp_payload(
             svc = sp.service_name or "unknown"
             conn.execute(
                 """
-                INSERT INTO connection_services (connection_id, service_name, environment, span_count, last_seen)
-                VALUES (?, ?, ?, 1, ?)
+                INSERT INTO connection_services (organization_id, connection_id, service_name, environment, span_count, last_seen)
+                VALUES (?, ?, ?, ?, 1, ?)
                 ON CONFLICT(connection_id, service_name) DO UPDATE SET
                     span_count = connection_services.span_count + 1,
                     last_seen = excluded.last_seen
                 """,
-                (connection_id, svc, environment, now_iso),
+                (organization_id, connection_id, svc, environment, now_iso),
             )
 
             # Register parent -> child service dependency when both spans are present
@@ -220,9 +226,9 @@ def process_otlp_payload(
                     conn.execute(
                         """
                         INSERT INTO connection_dependencies (
-                            connection_id, source_service, destination_service,
+                            organization_id, connection_id, source_service, destination_service,
                             call_count, error_count, average_latency
-                        ) VALUES (?, ?, ?, 1, ?, ?)
+                        ) VALUES (?, ?, ?, ?, 1, ?, ?)
                         ON CONFLICT(connection_id, source_service, destination_service) DO UPDATE SET
                             average_latency = (
                                 (connection_dependencies.average_latency * connection_dependencies.call_count) + excluded.average_latency
@@ -230,7 +236,18 @@ def process_otlp_payload(
                             call_count = connection_dependencies.call_count + 1,
                             error_count = connection_dependencies.error_count + excluded.error_count
                         """,
-                        (connection_id, parent_svc, svc, err_inc, dur_ms),
+                        (organization_id, connection_id, parent_svc, svc, err_inc, dur_ms),
                     )
+
+    if ingest_res.ingested_spans > 0:
+        from app.telemetry.live_tracker import process_live_telemetry_update
+
+        process_live_telemetry_update(
+            organization_id=organization_id,
+            telemetry_source="real",
+            ingested_traces=ingest_res.ingested_traces,
+            ingested_spans=ingest_res.ingested_spans,
+            db_path=db_path,
+        )
 
     return conn_info, ingest_res

@@ -22,11 +22,15 @@ def _ms(val: float) -> int:
     return int(val * 1_000_000)
 
 
-def ensure_baseline_history(db_path: Optional[str] = None) -> None:
+def ensure_baseline_history(
+    organization_id: str = "DEFAULT",
+    db_path: Optional[str] = None,
+) -> None:
     """Ensure sufficient baseline samples exist before running fault injection or replay."""
     with db_session(db_path) as conn:
         row = conn.execute(
-            "SELECT MIN(sample_count) AS min_c, COUNT(*) AS cnt FROM historical_baselines"
+            "SELECT MIN(sample_count) AS min_c, COUNT(*) AS cnt FROM historical_baselines WHERE organization_id = ?",
+            (organization_id,),
         ).fetchone()
         has_enough = (
             row is not None
@@ -34,8 +38,12 @@ def ensure_baseline_history(db_path: Optional[str] = None) -> None:
             and (row["min_c"] or 0) >= settings.min_baseline_samples
         )
     if not has_enough:
-        seed_synthetic_traces(count=settings.min_baseline_samples + 2, db_path=db_path)
-        update_historical_baselines(db_path=db_path)
+        seed_synthetic_traces(
+            count=settings.min_baseline_samples + 2,
+            organization_id=organization_id,
+            db_path=db_path,
+        )
+        update_historical_baselines(organization_id=organization_id, db_path=db_path)
 
 
 def build_cascading_trace(
@@ -156,10 +164,11 @@ def build_cascading_trace(
 
 def start_fault_injection(
     req: FaultInjectionStartRequest,
+    organization_id: str = "DEFAULT",
     db_path: Optional[str] = None,
 ) -> FaultInjectionStatusResponse:
     """Inject a controlled fault, generate telemetry, and run independent root-cause detection."""
-    ensure_baseline_history(db_path=db_path)
+    ensure_baseline_history(organization_id=organization_id, db_path=db_path)
 
     scenario_id = f"FI-{uuid.uuid4().hex[:6].upper()}"
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -170,19 +179,20 @@ def start_fault_injection(
             """
             UPDATE fault_injection_scenarios
             SET status = 'stopped', stopped_at = ?
-            WHERE status = 'active'
+            WHERE organization_id = ? AND status = 'active'
             """,
-            (now_iso,),
+            (now_iso, organization_id),
         )
         conn.execute(
             """
             INSERT INTO fault_injection_scenarios (
-                scenario_id, scenario_name, target_service, fault_type,
+                scenario_id, organization_id, scenario_name, target_service, fault_type,
                 fault_intensity, duration_seconds, status, started_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)
             """,
             (
                 scenario_id,
+                organization_id,
                 req.scenario_name,
                 req.target_service,
                 req.fault_type,
@@ -224,12 +234,18 @@ def start_fault_injection(
             )
         )
 
-    ingest_spans(all_spans, telemetry_source="fault_injection", db_path=db_path)
+    ingest_spans(
+        all_spans,
+        telemetry_source="fault_injection",
+        organization_id=organization_id,
+        db_path=db_path,
+    )
 
     # IMPORTANT: Do NOT pass req.target_service to run_root_cause_pipeline!
     analysis: Optional[IncidentAnalysisOut] = run_root_cause_pipeline(
         telemetry_source="fault_injection",
         title_prefix=f"Fault Lab ({req.fault_type})",
+        organization_id=organization_id,
         db_path=db_path,
     )
 
@@ -246,12 +262,15 @@ def start_fault_injection(
             (detected_rc, 1 if matched else 0, scenario_id),
         )
 
-    status_resp = get_fault_injection_status(db_path=db_path)
+    status_resp = get_fault_injection_status(organization_id=organization_id, db_path=db_path)
     status_resp.latest_analysis = analysis
     return status_resp
 
 
-def stop_fault_injection(db_path: Optional[str] = None) -> FaultInjectionStatusResponse:
+def stop_fault_injection(
+    organization_id: str = "DEFAULT",
+    db_path: Optional[str] = None,
+) -> FaultInjectionStatusResponse:
     """Stop active fault injection and emit a healthy recovery trace."""
     now_iso = datetime.now(timezone.utc).isoformat()
     with db_session(db_path) as conn:
@@ -259,36 +278,53 @@ def stop_fault_injection(db_path: Optional[str] = None) -> FaultInjectionStatusR
             """
             UPDATE fault_injection_scenarios
             SET status = 'stopped', stopped_at = ?
-            WHERE status = 'active'
+            WHERE organization_id = ? AND status = 'active'
             """,
-            (now_iso,),
+            (now_iso, organization_id),
         )
         conn.execute(
-            "UPDATE incidents SET status = 'resolved', resolved_at = ? WHERE status = 'open' AND telemetry_source = 'fault_injection'",
-            (now_iso,),
+            "UPDATE incidents SET status = 'resolved', resolved_at = ? WHERE organization_id = ? AND status = 'open' AND telemetry_source = 'fault_injection'",
+            (now_iso, organization_id),
         )
 
     # Emit normal trace to restore service metrics
-    seed_synthetic_traces(count=1, include_error_trace=False, db_path=db_path)
+    seed_synthetic_traces(
+        count=1,
+        include_error_trace=False,
+        organization_id=organization_id,
+        db_path=db_path,
+    )
     with db_session(db_path) as conn:
         conn.execute(
-            "UPDATE services SET health_status = 'healthy', anomaly_status = 'normal', updated_at = datetime('now')"
+            "UPDATE services SET health_status = 'healthy', anomaly_status = 'normal', updated_at = datetime('now') WHERE organization_id = ?",
+            (organization_id,),
         )
-    return get_fault_injection_status(db_path=db_path)
+    return get_fault_injection_status(organization_id=organization_id, db_path=db_path)
 
 
-def reset_fault_injection(db_path: Optional[str] = None) -> FaultInjectionStatusResponse:
+def reset_fault_injection(
+    organization_id: str = "DEFAULT",
+    db_path: Optional[str] = None,
+) -> FaultInjectionStatusResponse:
     """Reset fault injection state and restore clean baseline health."""
-    resp = stop_fault_injection(db_path=db_path)
-    update_historical_baselines(telemetry_source="synthetic", db_path=db_path)
+    resp = stop_fault_injection(organization_id=organization_id, db_path=db_path)
+    update_historical_baselines(
+        telemetry_source="synthetic",
+        organization_id=organization_id,
+        db_path=db_path,
+    )
     return resp
 
 
-def get_fault_injection_status(db_path: Optional[str] = None) -> FaultInjectionStatusResponse:
+def get_fault_injection_status(
+    organization_id: str = "DEFAULT",
+    db_path: Optional[str] = None,
+) -> FaultInjectionStatusResponse:
     """Return active and recent fault injection scenarios."""
     with db_session(db_path) as conn:
         rows = conn.execute(
-            "SELECT * FROM fault_injection_scenarios ORDER BY started_at DESC LIMIT 10"
+            "SELECT * FROM fault_injection_scenarios WHERE organization_id = ? ORDER BY started_at DESC LIMIT 10",
+            (organization_id,),
         ).fetchall()
 
     scenarios = [

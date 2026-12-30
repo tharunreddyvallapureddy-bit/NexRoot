@@ -1,23 +1,67 @@
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.auth import router as auth_router
 from app.api.connections import otlp_root_router, router as connections_router
 from app.api.health import router as health_router
 from app.api.help import router as help_router
 from app.api.incidents import router as incidents_router
 from app.api.monitoring import router as monitoring_router
 from app.api.simulation import router as simulation_router
+from app.api.team import router as team_router
 from app.api.traces import router as traces_router
 from app.core.config import settings
+from app.core.live_events import live_broker
 from app.database.init_db import init_db
+
+
+DEMO_ORG_IDS = {"ORG-1001", "ORG-1002", "ORG-1003"}
+
+
+async def _demo_live_ticker() -> None:
+    """Emit continuous live traces every 4s for demo orgs that have active dashboard viewers."""
+    from app.telemetry.live_tracker import process_live_telemetry_update
+    from app.telemetry.synthetic import seed_synthetic_traces
+
+    while True:
+        await asyncio.sleep(4)
+        try:
+            active_orgs = [
+                oid for oid in live_broker.active_organization_ids() if oid in DEMO_ORG_IDS
+            ]
+            for oid in active_orgs:
+                res = await asyncio.to_thread(
+                    seed_synthetic_traces,
+                    count=1,
+                    include_error_trace=False,
+                    organization_id=oid,
+                )
+                if res.ingested_spans > 0:
+                    await asyncio.to_thread(
+                        process_live_telemetry_update,
+                        organization_id=oid,
+                        telemetry_source="synthetic",
+                        ingested_traces=res.ingested_traces,
+                        ingested_spans=res.ingested_spans,
+                    )
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize SQLite schema on startup."""
+    """Initialize SQLite schema and live event broker loop on startup."""
     init_db()
-    yield
+    live_broker.set_loop(asyncio.get_running_loop())
+    ticker_task = asyncio.create_task(_demo_live_ticker())
+    try:
+        yield
+    finally:
+        ticker_task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -38,6 +82,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(health_router, prefix="/api")
+    app.include_router(auth_router, prefix="/api")
     app.include_router(connections_router, prefix="/api")
     app.include_router(otlp_root_router)
     app.include_router(help_router, prefix="/api")
@@ -45,6 +90,7 @@ def create_app() -> FastAPI:
     app.include_router(monitoring_router, prefix="/api")
     app.include_router(incidents_router, prefix="/api")
     app.include_router(simulation_router, prefix="/api")
+    app.include_router(team_router, prefix="/api")
 
     @app.get("/", include_in_schema=False)
     def root():

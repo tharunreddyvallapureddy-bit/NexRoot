@@ -19,6 +19,7 @@ def run_root_cause_pipeline(
     telemetry_source: Optional[str] = None,
     title_prefix: str = "Automated Incident",
     min_samples: Optional[int] = None,
+    organization_id: str = "DEFAULT",
     db_path: Optional[str] = None,
 ) -> Optional[IncidentAnalysisOut]:
     """Run anomaly detection, root-cause ranking, and summary generation.
@@ -28,6 +29,7 @@ def run_root_cause_pipeline(
     anomalies = detect_anomalies(
         min_samples=min_samples,
         telemetry_source=telemetry_source,
+        organization_id=organization_id,
         persist=False,
         db_path=db_path,
     )
@@ -39,12 +41,14 @@ def run_root_cause_pipeline(
     analysis = rank_root_causes(
         anomalies=anomalies,
         telemetry_source=telemetry_source,
+        organization_id=organization_id,
         db_path=db_path,
     )
     summary_text = generate_investigation_summary(
         incident_id=incident_id,
         analysis=analysis,
         telemetry_source=src,
+        organization_id=organization_id,
         db_path=db_path,
     )
 
@@ -65,15 +69,16 @@ def run_root_cause_pipeline(
         conn.execute(
             """
             INSERT INTO incidents (
-                incident_id, title, severity, status, started_at,
+                incident_id, organization_id, title, severity, status, started_at,
                 affected_services_json, primary_root_cause,
                 overall_latency_increase_pct, error_count,
                 trace_completeness_score, is_inconclusive,
                 investigation_summary, telemetry_source
-            ) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 incident_id,
+                organization_id,
                 title,
                 severity,
                 started_at,
@@ -92,12 +97,13 @@ def run_root_cause_pipeline(
             conn.execute(
                 """
                 INSERT INTO anomalies (
-                    incident_id, service_name, anomaly_type, detected_at,
+                    organization_id, incident_id, service_name, anomaly_type, detected_at,
                     observed_value, baseline_value, z_score, severity,
                     details_json, telemetry_source
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    organization_id,
                     incident_id,
                     a.service_name,
                     a.anomaly_type,
@@ -115,15 +121,16 @@ def run_root_cause_pipeline(
             conn.execute(
                 """
                 INSERT INTO root_cause_results (
-                    incident_id, rank, service_name, total_score,
+                    organization_id, incident_id, rank, service_name, total_score,
                     local_anomaly_score, temporal_precedence_score,
                     dependency_evidence_score, waiting_propagation_score,
                     error_correlation_score, trace_completeness_factor,
                     current_local_ms, baseline_local_ms, current_waiting_ms,
                     error_onset_at, evidence_json, summary_text
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    organization_id,
                     incident_id,
                     c.rank,
                     c.service_name,
@@ -146,12 +153,21 @@ def run_root_cause_pipeline(
     return get_incident_analysis(incident_id, db_path=db_path)
 
 
-def list_incidents(db_path: Optional[str] = None) -> List[IncidentOut]:
+def list_incidents(
+    organization_id: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> List[IncidentOut]:
     """Return all recorded incidents ordered by most recent first."""
     with db_session(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM incidents ORDER BY started_at DESC"
-        ).fetchall()
+        if organization_id:
+            rows = conn.execute(
+                "SELECT * FROM incidents WHERE organization_id = ? ORDER BY started_at DESC",
+                (organization_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM incidents ORDER BY started_at DESC"
+            ).fetchall()
 
         result: List[IncidentOut] = []
         for r in rows:
@@ -182,13 +198,20 @@ def list_incidents(db_path: Optional[str] = None) -> List[IncidentOut]:
 
 def get_incident_analysis(
     incident_id: str,
+    organization_id: Optional[str] = None,
     db_path: Optional[str] = None,
 ) -> Optional[IncidentAnalysisOut]:
     """Return full incident analysis, top-3 ranked candidates, and investigation summary."""
     with db_session(db_path) as conn:
-        r = conn.execute(
-            "SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)
-        ).fetchone()
+        if organization_id:
+            r = conn.execute(
+                "SELECT * FROM incidents WHERE incident_id = ? AND organization_id = ?",
+                (incident_id, organization_id),
+            ).fetchone()
+        else:
+            r = conn.execute(
+                "SELECT * FROM incidents WHERE incident_id = ?", (incident_id,)
+            ).fetchone()
         if not r:
             return None
 

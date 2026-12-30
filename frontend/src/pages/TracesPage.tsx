@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { nexrootApi } from '../services/api';
+import { useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream';
 import type { TraceDetail, TraceSummary } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -10,27 +11,37 @@ export const TracesPage: React.FC<{ searchQuery: string }> = ({ searchQuery }) =
   const [sourceFilter, setSourceFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
 
-  const loadTraces = async () => {
-    setLoading(true);
+  const loadTraces = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await nexrootApi.getTraces(
         sourceFilter ? { telemetry_source: sourceFilter } : undefined
       );
       setTraces(data);
       if (data.length > 0) {
-        const detail = await nexrootApi.getTraceDetail(data[0].trace_id);
+        const targetId =
+          selectedTrace && data.some((t) => t.trace_id === selectedTrace.trace_id)
+            ? selectedTrace.trace_id
+            : data[0].trace_id;
+        const detail = await nexrootApi.getTraceDetail(targetId);
         setSelectedTrace(detail);
       } else {
         setSelectedTrace(null);
       }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     loadTraces();
+    const interval = window.setInterval(() => loadTraces(true), 10000);
+    return () => window.clearInterval(interval);
   }, [sourceFilter]);
+
+  useLiveTelemetryStream(() => {
+    loadTraces(true);
+  });
 
   const selectTrace = async (traceId: string) => {
     const detail = await nexrootApi.getTraceDetail(traceId);
@@ -66,7 +77,7 @@ export const TracesPage: React.FC<{ searchQuery: string }> = ({ searchQuery }) =
           </select>
           <button
             type="button"
-            onClick={loadTraces}
+            onClick={() => loadTraces()}
             className="rounded-lg border border-slate-700 bg-[#172033] p-2 text-slate-300 hover:bg-slate-800"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />

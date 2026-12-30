@@ -4,8 +4,7 @@ export type ThemePreset = 'light' | 'dark' | 'system';
 
 export interface AppSettings {
   theme: ThemePreset;
-  defaultEnvironment: 'production' | 'staging' | 'development' | 'fault-lab';
-  autoRefreshSeconds: 0 | 10 | 30 | 60;
+  defaultEnvironment: 'production';
   enableNotifications: boolean;
   showEvidenceBars: boolean;
   highlightEarliestEvent: boolean;
@@ -14,7 +13,6 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   defaultEnvironment: 'production',
-  autoRefreshSeconds: 30,
   enableNotifications: true,
   showEvidenceBars: true,
   highlightEarliestEvent: true,

@@ -12,6 +12,7 @@ import {
   YAxis,
 } from 'recharts';
 import { nexrootApi } from '../services/api';
+import { useLiveTelemetryStream } from '../hooks/useLiveTelemetryStream';
 import type { BaselineSummary, ServiceMetricPoint } from '../types/api';
 
 export const MetricsPage: React.FC = () => {
@@ -19,16 +20,26 @@ export const MetricsPage: React.FC = () => {
   const [metrics, setMetrics] = useState<ServiceMetricPoint[]>([]);
   const [baselines, setBaselines] = useState<BaselineSummary[]>([]);
 
-  useEffect(() => {
+  const loadMetrics = () => {
     nexrootApi.getMetrics(selectedService || undefined, 100).then((res) => {
       setMetrics(res.metrics);
       setBaselines(res.baselines);
     });
+  };
+
+  useEffect(() => {
+    loadMetrics();
+    const interval = window.setInterval(loadMetrics, 10000);
+    return () => window.clearInterval(interval);
   }, [selectedService]);
+
+  useLiveTelemetryStream(() => {
+    loadMetrics();
+  });
 
   const serviceOptions = Array.from(new Set(baselines.map((b) => b.service_name)));
   const chartData = metrics.map((m) => ({
-    time: m.timestamp.slice(11, 19),
+    time: new Date(m.timestamp).toLocaleTimeString([], { hour12: false }),
     response: Number(m.response_time_ms.toFixed(1)),
     local: Number(m.local_processing_ms.toFixed(1)),
     waiting: Number(m.waiting_time_ms.toFixed(1)),
@@ -71,8 +82,8 @@ export const MetricsPage: React.FC = () => {
                 <YAxis stroke="#94A3B8" fontSize={11} />
                 <Tooltip contentStyle={{ backgroundColor: '#111827', borderColor: '#334155' }} />
                 <Legend />
-                <Bar dataKey="local" name="Local (ms)" stackId="a" fill="#10B981" />
-                <Bar dataKey="waiting" name="Waiting (ms)" stackId="a" fill="#F59E0B" />
+                <Bar dataKey="local" name="Local (ms)" stackId="a" fill="#10B981" isAnimationActive={false} />
+                <Bar dataKey="waiting" name="Waiting (ms)" stackId="a" fill="#F59E0B" isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -87,7 +98,7 @@ export const MetricsPage: React.FC = () => {
                 <XAxis dataKey="time" stroke="#94A3B8" fontSize={11} />
                 <YAxis stroke="#94A3B8" fontSize={11} unit="%" />
                 <Tooltip contentStyle={{ backgroundColor: '#111827', borderColor: '#334155' }} />
-                <Line type="monotone" dataKey="errorPct" name="Error Rate %" stroke="#EF4444" strokeWidth={2} />
+                <Line type="monotone" dataKey="errorPct" name="Error Rate %" stroke="#EF4444" strokeWidth={2} isAnimationActive={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>

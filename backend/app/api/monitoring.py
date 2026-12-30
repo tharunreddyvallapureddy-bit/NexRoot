@@ -1,7 +1,8 @@
 import json
 from typing import List, Optional
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from app.core.auth import OrgContext, require_active_subscription
 from app.database.db import db_session
 from app.graph.dependency_graph import build_dependency_graph, get_topology_data
 from app.schemas.topology import (
@@ -20,21 +21,33 @@ router = APIRouter(tags=["Monitoring & Topology"])
 @router.get("/topology", response_model=TopologyResponse)
 def get_topology(
     telemetry_source: Optional[str] = Query(default=None),
+    ctx: OrgContext = Depends(require_active_subscription),
 ) -> TopologyResponse:
-    """Return the NetworkX-computed directed service dependency graph."""
-    return get_topology_data(telemetry_source=telemetry_source)
+    """Return the NetworkX-computed directed service dependency graph scoped to the active organization."""
+    topo = get_topology_data(telemetry_source=telemetry_source, organization_id=ctx.organization_id)
+    if ctx.role == "developer":
+        allowed = set(ctx.assigned_service_ids)
+        topo.nodes = [n for n in topo.nodes if n.service_name in allowed]
+        topo.edges = [e for e in topo.edges if e.source in allowed or e.target in allowed]
+    return topo
 
 
 @router.get("/services", response_model=List[ServiceOut])
-def get_services() -> List[ServiceOut]:
-    """Return all discovered services with health, latency breakdown, and neighbors."""
-    graph = build_dependency_graph()
+def get_services(ctx: OrgContext = Depends(require_active_subscription)) -> List[ServiceOut]:
+    """Return discovered services scoped to the active organization (and assigned services for Developers)."""
+    graph = build_dependency_graph(organization_id=ctx.organization_id)
     with db_session() as conn:
-        rows = conn.execute("SELECT * FROM services ORDER BY name ASC").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM services WHERE organization_id = ? ORDER BY name ASC",
+            (ctx.organization_id,),
+        ).fetchall()
 
+    allowed = set(ctx.assigned_service_ids) if ctx.role == "developer" else None
     result: List[ServiceOut] = []
     for r in rows:
         name = r["name"]
+        if allowed is not None and name not in allowed:
+            continue
         upstream = sorted(graph.predecessors(name)) if name in graph else []
         downstream = sorted(graph.successors(name)) if name in graph else []
         result.append(
@@ -59,9 +72,9 @@ def get_services() -> List[ServiceOut]:
 
 
 @router.get("/overview", response_model=OverviewResponse)
-def get_overview() -> OverviewResponse:
-    """Return high-level system health summary, service table, and recent incidents."""
-    services = get_services()
+def get_overview(ctx: OrgContext = Depends(require_active_subscription)) -> OverviewResponse:
+    """Return high-level system health summary, service table, and recent incidents for the active organization."""
+    services = get_services(ctx=ctx)
     total = len(services)
     healthy = sum(1 for s in services if s.health_status == "healthy")
     degraded = sum(1 for s in services if s.health_status == "degraded")
@@ -78,12 +91,15 @@ def get_overview() -> OverviewResponse:
             SELECT incident_id, title, severity, status, started_at,
                    primary_root_cause, affected_services_json
             FROM incidents
+            WHERE organization_id = ?
             ORDER BY started_at DESC
             LIMIT 10
-            """
+            """,
+            (ctx.organization_id,),
         ).fetchall()
         active_count = conn.execute(
-            "SELECT COUNT(*) AS c FROM incidents WHERE status = 'open'"
+            "SELECT COUNT(*) AS c FROM incidents WHERE organization_id = ? AND status = 'open'",
+            (ctx.organization_id,),
         ).fetchone()["c"]
 
     recent_incidents = [
@@ -116,10 +132,17 @@ def get_metrics(
     service_name: Optional[str] = Query(default=None),
     telemetry_source: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
+    ctx: OrgContext = Depends(require_active_subscription),
 ) -> MetricsResponse:
-    """Return historical service metrics and computed baselines."""
-    clauses = []
-    params: list = []
+    """Return historical service metrics and computed baselines scoped to the active organization."""
+    clauses = ["organization_id = ?"]
+    params: list = [ctx.organization_id]
+    if ctx.role == "developer":
+        if not ctx.assigned_service_ids:
+            return MetricsResponse(metrics=[], baselines=[])
+        placeholders = ",".join("?" for _ in ctx.assigned_service_ids)
+        clauses.append(f"service_name IN ({placeholders})")
+        params.extend(ctx.assigned_service_ids)
     if service_name:
         clauses.append("service_name = ?")
         params.append(service_name)
@@ -127,7 +150,7 @@ def get_metrics(
         clauses.append("telemetry_source = ?")
         params.append(telemetry_source)
 
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    where_sql = f"WHERE {' AND '.join(clauses)}"
 
     with db_session() as conn:
         metric_rows = conn.execute(
@@ -142,12 +165,13 @@ def get_metrics(
 
         if service_name:
             base_rows = conn.execute(
-                "SELECT * FROM historical_baselines WHERE service_name = ?",
-                (service_name,),
+                "SELECT * FROM historical_baselines WHERE organization_id = ? AND service_name = ?",
+                (ctx.organization_id, service_name),
             ).fetchall()
         else:
             base_rows = conn.execute(
-                "SELECT * FROM historical_baselines ORDER BY service_name ASC"
+                "SELECT * FROM historical_baselines WHERE organization_id = ? ORDER BY service_name ASC",
+                (ctx.organization_id,),
             ).fetchall()
 
     metrics = [

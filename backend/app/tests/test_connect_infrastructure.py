@@ -30,7 +30,7 @@ def test_connect_infrastructure_otlp_discovery_and_security(tmp_path: Path, monk
         created = create_res.json()
         conn_id = created["connection"]["connection_id"]
         token = created["ingestion_token"]
-        assert token.startswith("nxr_")
+        assert token.startswith("nr_live_")
 
         # Secret token must NOT be exposed in GET /api/connections
         list_res = client.get("/api/connections").json()

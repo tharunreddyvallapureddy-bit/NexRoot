@@ -5,7 +5,8 @@ SCHEMA_SQL = """
 -- 1. Services
 CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
+    organization_id TEXT NOT NULL DEFAULT 'DEFAULT',
+    name TEXT NOT NULL,
     display_name TEXT,
     environment TEXT NOT NULL DEFAULT 'production',
     health_status TEXT NOT NULL DEFAULT 'healthy',
@@ -18,7 +19,8 @@ CREATE TABLE IF NOT EXISTS services (
     memory_usage REAL,
     last_seen_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(organization_id, name)
 );
 
 -- 2. Traces
@@ -63,6 +65,7 @@ CREATE TABLE IF NOT EXISTS spans (
 -- 4. Service Dependencies
 CREATE TABLE IF NOT EXISTS service_dependencies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id TEXT NOT NULL DEFAULT 'DEFAULT',
     source_service TEXT NOT NULL,
     target_service TEXT NOT NULL,
     call_count INTEGER NOT NULL DEFAULT 0,
@@ -70,12 +73,13 @@ CREATE TABLE IF NOT EXISTS service_dependencies (
     avg_latency_ms REAL NOT NULL DEFAULT 0.0,
     telemetry_source TEXT NOT NULL DEFAULT 'real',
     last_observed_at TEXT NOT NULL DEFAULT (datetime('now')),
-    UNIQUE(source_service, target_service, telemetry_source)
+    UNIQUE(organization_id, source_service, target_service, telemetry_source)
 );
 
 -- 5. Service Metrics (time-series)
 CREATE TABLE IF NOT EXISTS service_metrics (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id TEXT NOT NULL DEFAULT 'DEFAULT',
     service_name TEXT NOT NULL,
     timestamp TEXT NOT NULL,
     response_time_ms REAL NOT NULL,
@@ -85,14 +89,14 @@ CREATE TABLE IF NOT EXISTS service_metrics (
     request_count INTEGER NOT NULL DEFAULT 1,
     cpu_usage REAL,
     memory_usage REAL,
-    telemetry_source TEXT NOT NULL DEFAULT 'real',
-    FOREIGN KEY (service_name) REFERENCES services(name) ON DELETE CASCADE
+    telemetry_source TEXT NOT NULL DEFAULT 'real'
 );
 
 -- 6. Historical Baselines
 CREATE TABLE IF NOT EXISTS historical_baselines (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    service_name TEXT NOT NULL UNIQUE,
+    organization_id TEXT NOT NULL DEFAULT 'DEFAULT',
+    service_name TEXT NOT NULL,
     sample_count INTEGER NOT NULL DEFAULT 0,
     mean_local_ms REAL NOT NULL DEFAULT 0.0,
     std_local_ms REAL NOT NULL DEFAULT 0.0,
@@ -106,7 +110,7 @@ CREATE TABLE IF NOT EXISTS historical_baselines (
     mean_error_rate REAL NOT NULL DEFAULT 0.0,
     std_error_rate REAL NOT NULL DEFAULT 0.0,
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (service_name) REFERENCES services(name) ON DELETE CASCADE
+    UNIQUE(organization_id, service_name)
 );
 
 -- 7. Incidents
@@ -131,6 +135,7 @@ CREATE TABLE IF NOT EXISTS incidents (
 -- 8. Anomalies
 CREATE TABLE IF NOT EXISTS anomalies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id TEXT NOT NULL DEFAULT 'DEFAULT',
     incident_id TEXT,
     service_name TEXT NOT NULL,
     anomaly_type TEXT NOT NULL,
@@ -141,13 +146,13 @@ CREATE TABLE IF NOT EXISTS anomalies (
     severity TEXT NOT NULL DEFAULT 'warning',
     details_json TEXT,
     telemetry_source TEXT NOT NULL DEFAULT 'real',
-    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE SET NULL,
-    FOREIGN KEY (service_name) REFERENCES services(name) ON DELETE CASCADE
+    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE SET NULL
 );
 
 -- 9. Root Cause Analysis Results
 CREATE TABLE IF NOT EXISTS root_cause_results (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id TEXT NOT NULL DEFAULT 'DEFAULT',
     incident_id TEXT NOT NULL,
     rank INTEGER NOT NULL,
     service_name TEXT NOT NULL,
@@ -165,8 +170,7 @@ CREATE TABLE IF NOT EXISTS root_cause_results (
     evidence_json TEXT NOT NULL DEFAULT '[]',
     summary_text TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE CASCADE,
-    FOREIGN KEY (service_name) REFERENCES services(name) ON DELETE CASCADE
+    FOREIGN KEY (incident_id) REFERENCES incidents(incident_id) ON DELETE CASCADE
 );
 
 -- 10. Fault Injection Scenarios (Ground truth isolated from root-cause engine)
@@ -255,9 +259,34 @@ CREATE INDEX IF NOT EXISTS idx_conn_dep_conn_id ON connection_dependencies(conne
 
 
 def init_db(db_path: Optional[str] = None) -> None:
-    """Initialize all SQLite tables and indexes."""
+    """Initialize all SQLite tables, indexes, and multi-tenant organization_id columns."""
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        # Ensure organization_id exists on all multi-tenant tables (safe migration for existing DBs)
+        org_tables = [
+            "services",
+            "traces",
+            "spans",
+            "service_dependencies",
+            "service_metrics",
+            "historical_baselines",
+            "incidents",
+            "anomalies",
+            "root_cause_results",
+            "fault_injection_scenarios",
+            "connections",
+            "connection_services",
+            "connection_dependencies",
+        ]
+        for tbl in org_tables:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl});").fetchall()}
+            if "organization_id" not in cols:
+                conn.execute(
+                    f"ALTER TABLE {tbl} ADD COLUMN organization_id TEXT NOT NULL DEFAULT 'DEFAULT';"
+                )
+            conn.execute(
+                f"CREATE INDEX IF NOT EXISTS idx_{tbl}_org_id ON {tbl}(organization_id);"
+            )
 
 
 def list_tables(db_path: Optional[str] = None) -> list[str]:

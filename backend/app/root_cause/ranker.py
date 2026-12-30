@@ -49,19 +49,30 @@ def _parse_iso(ts: str) -> float:
 def rank_root_causes(
     anomalies: List[DetectedAnomaly],
     telemetry_source: Optional[str] = None,
+    organization_id: str = "DEFAULT",
     db_path: Optional[str] = None,
 ) -> RootCauseAnalysisResult:
     """Evaluate candidate services across 5 weighted evidence signals + trace completeness."""
-    graph = build_dependency_graph(telemetry_source=telemetry_source, db_path=db_path)
+    graph = build_dependency_graph(
+        telemetry_source=telemetry_source,
+        organization_id=organization_id,
+        db_path=db_path,
+    )
 
     with db_session(db_path) as conn:
         svc_rows = {
             r["name"]: dict(r)
-            for r in conn.execute("SELECT * FROM services").fetchall()
+            for r in conn.execute(
+                "SELECT * FROM services WHERE organization_id = ?",
+                (organization_id,),
+            ).fetchall()
         }
         base_rows = {
             r["service_name"]: dict(r)
-            for r in conn.execute("SELECT * FROM historical_baselines").fetchall()
+            for r in conn.execute(
+                "SELECT * FROM historical_baselines WHERE organization_id = ?",
+                (organization_id,),
+            ).fetchall()
         }
 
         if telemetry_source:
@@ -69,20 +80,22 @@ def rank_root_causes(
                 """
                 SELECT trace_id, is_complete, completeness_score, missing_span_notes, error_count
                 FROM traces
-                WHERE telemetry_source = ?
+                WHERE organization_id = ? AND telemetry_source = ?
                 ORDER BY start_time_ns DESC
                 LIMIT 20
                 """,
-                (telemetry_source,),
+                (organization_id, telemetry_source),
             ).fetchall()
         else:
             trace_rows = conn.execute(
                 """
                 SELECT trace_id, is_complete, completeness_score, missing_span_notes, error_count
                 FROM traces
+                WHERE organization_id = ?
                 ORDER BY start_time_ns DESC
                 LIMIT 20
-                """
+                """,
+                (organization_id,),
             ).fetchall()
 
     # Trace completeness factor & warnings

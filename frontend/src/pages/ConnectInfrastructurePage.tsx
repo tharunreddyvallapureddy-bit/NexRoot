@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Background,
   MarkerType,
@@ -20,6 +21,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { nexrootApi } from '../services/api';
+import { useAuth } from '../contexts/AuthContext';
+import { IS_DEMO_MODE } from '../lib/firebase';
 import type { TopologyResponse } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -70,6 +73,10 @@ interface VerifyResult {
 }
 
 export const ConnectInfrastructurePage: React.FC = () => {
+  const navigate = useNavigate();
+  const { activeWorkspace } = useAuth();
+  const needsSubscription = !IS_DEMO_MODE && activeWorkspace?.subscription_status !== 'active';
+
   const [status, setStatus] = useState<TelemetryStatus | null>(null);
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [topology, setTopology] = useState<TopologyResponse | null>(null);
@@ -348,6 +355,24 @@ OTEL_EXPORTER_OTLP_AUTH_HEADER="Bearer ${createdCreds.ingestion_token}"`
         ))}
       </div>
 
+      {needsSubscription && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-5">
+          <div>
+            <h2 className="text-base font-bold text-amber-300">Subscription Required to Connect Live Services</h2>
+            <p className="mt-1 text-xs text-amber-200">
+              You can explore the NexRoot website and features freely, but connecting OpenTelemetry services and ingesting live telemetry requires an active plan.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/subscription')}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500"
+          >
+            Buy Subscription Plan
+          </button>
+        </div>
+      )}
+
       {/* Status KPIs */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <div className="rounded-xl border border-slate-800 bg-[#172033] p-4">
@@ -399,10 +424,11 @@ OTEL_EXPORTER_OTLP_AUTH_HEADER="Bearer ${createdCreds.ingestion_token}"`
           </div>
           <button
             type="button"
+            disabled={needsSubscription}
             onClick={() => openWizard('collector')}
-            className="mt-6 w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500"
+            className="mt-6 w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
           >
-            Configure Collector
+            {needsSubscription ? 'Subscription Required' : 'Configure Collector'}
           </button>
         </div>
 
@@ -425,10 +451,11 @@ OTEL_EXPORTER_OTLP_AUTH_HEADER="Bearer ${createdCreds.ingestion_token}"`
           </div>
           <button
             type="button"
+            disabled={needsSubscription}
             onClick={() => openWizard('sdk')}
-            className="mt-6 w-full rounded-lg border border-blue-500/40 bg-blue-600/15 px-4 py-2.5 text-sm font-semibold text-blue-300 hover:bg-blue-600/25"
+            className="mt-6 w-full rounded-lg border border-blue-500/40 bg-blue-600/15 px-4 py-2.5 text-sm font-semibold text-blue-300 hover:bg-blue-600/25 disabled:opacity-50"
           >
-            Instrument Application
+            {needsSubscription ? 'Subscription Required' : 'Instrument Application'}
           </button>
         </div>
       </div>
@@ -507,8 +534,6 @@ OTEL_EXPORTER_OTLP_AUTH_HEADER="Bearer ${createdCreds.ingestion_token}"`
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-2 text-sm text-white"
                   >
                     <option value="production">Production</option>
-                    <option value="staging">Staging</option>
-                    <option value="development">Development</option>
                   </select>
                 </div>
                 {wizardMode === 'sdk' && (

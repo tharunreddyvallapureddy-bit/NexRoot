@@ -1,9 +1,15 @@
+import asyncio
 import secrets
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+
+from app.core.auth import OrgContext, get_current_user, get_org_context, require_permission
+from app.core.config import settings
+from app.core.live_events import live_broker
 
 from app.database.db import db_session
 from app.schemas.connection import (
@@ -55,25 +61,32 @@ def _fetch_connection_out(conn, row) -> ConnectionOut:
 def create_connection(
     payload: ConnectionCreateRequest,
     request: Request,
+    ctx: OrgContext = Depends(require_permission("integrations:manage")),
 ) -> ConnectionCreateResponse:
-    """Create a new infrastructure connection and issue a one-time Bearer ingestion token."""
+    """Create a new infrastructure connection and issue a one-time Bearer ingestion token (nr_live_...)."""
+    if settings.mode == "live" and ctx.subscription_status != "active":
+        raise HTTPException(
+            status_code=403,
+            detail="Active subscription plan required in Live mode before connecting services.",
+        )
     conn_id = f"conn-{uuid.uuid4().hex[:8]}"
-    raw_token = f"nxr_{secrets.token_urlsafe(24)}"
+    raw_token = f"nr_live_{secrets.token_urlsafe(24)}"
     t_hash = hash_token(raw_token)
-    t_prefix = raw_token[:10] + "..."
+    t_prefix = raw_token[:12] + "..."
     now_iso = datetime.now(timezone.utc).isoformat()
 
     with db_session() as conn:
         conn.execute(
             """
             INSERT INTO connections (
-                connection_id, connection_name, environment, connection_method,
+                connection_id, organization_id, connection_name, environment, connection_method,
                 language, framework, target_service, token_hash, token_prefix,
                 status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting_for_telemetry', ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting_for_telemetry', ?)
             """,
             (
                 conn_id,
+                ctx.organization_id,
                 payload.connection_name,
                 payload.environment,
                 payload.connection_method,
@@ -103,21 +116,26 @@ def create_connection(
 
 
 @router.get("/connections", response_model=List[ConnectionOut])
-def list_connections() -> List[ConnectionOut]:
-    """List all configured infrastructure connections without exposing secret tokens."""
+def list_connections(ctx: OrgContext = Depends(require_permission("integrations:view"))) -> List[ConnectionOut]:
+    """List all configured infrastructure connections for the active organization."""
     with db_session() as conn:
         rows = conn.execute(
-            "SELECT * FROM connections ORDER BY created_at DESC"
+            "SELECT * FROM connections WHERE organization_id = ? ORDER BY created_at DESC",
+            (ctx.organization_id,),
         ).fetchall()
         return [_fetch_connection_out(conn, r) for r in rows]
 
 
 @router.get("/connections/{connection_id}", response_model=ConnectionOut)
-def get_connection_detail(connection_id: str) -> ConnectionOut:
-    """Get details for a specific connection."""
+def get_connection_detail(
+    connection_id: str,
+    ctx: OrgContext = Depends(require_permission("integrations:view")),
+) -> ConnectionOut:
+    """Get details for a specific connection in the active organization."""
     with db_session() as conn:
         row = conn.execute(
-            "SELECT * FROM connections WHERE connection_id = ?", (connection_id,)
+            "SELECT * FROM connections WHERE connection_id = ? AND organization_id = ?",
+            (connection_id, ctx.organization_id),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail=f"Connection '{connection_id}' not found")
@@ -125,11 +143,15 @@ def get_connection_detail(connection_id: str) -> ConnectionOut:
 
 
 @router.post("/connections/{connection_id}/verify", response_model=ConnectionVerifyResponse)
-def verify_connection(connection_id: str) -> ConnectionVerifyResponse:
+def verify_connection(
+    connection_id: str,
+    ctx: OrgContext = Depends(require_permission("integrations:manage")),
+) -> ConnectionVerifyResponse:
     """Verify whether authenticated telemetry has actually arrived for this connection."""
     with db_session() as conn:
         row = conn.execute(
-            "SELECT * FROM connections WHERE connection_id = ?", (connection_id,)
+            "SELECT * FROM connections WHERE connection_id = ? AND organization_id = ?",
+            (connection_id, ctx.organization_id),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail=f"Connection '{connection_id}' not found")
@@ -182,18 +204,22 @@ def verify_connection(connection_id: str) -> ConnectionVerifyResponse:
 
 
 @router.post("/connections/{connection_id}/revoke", response_model=ConnectionOut)
-def revoke_connection(connection_id: str) -> ConnectionOut:
+def revoke_connection(
+    connection_id: str,
+    ctx: OrgContext = Depends(require_permission("tokens:manage")),
+) -> ConnectionOut:
     """Revoke credentials for a connection."""
     now_iso = datetime.now(timezone.utc).isoformat()
     with db_session() as conn:
         row = conn.execute(
-            "SELECT * FROM connections WHERE connection_id = ?", (connection_id,)
+            "SELECT * FROM connections WHERE connection_id = ? AND organization_id = ?",
+            (connection_id, ctx.organization_id),
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail=f"Connection '{connection_id}' not found")
         conn.execute(
-            "UPDATE connections SET status = 'revoked', revoked_at = ? WHERE connection_id = ?",
-            (now_iso, connection_id),
+            "UPDATE connections SET status = 'revoked', revoked_at = ? WHERE connection_id = ? AND organization_id = ?",
+            (now_iso, connection_id, ctx.organization_id),
         )
         updated = conn.execute(
             "SELECT * FROM connections WHERE connection_id = ?", (connection_id,)
@@ -201,12 +227,39 @@ def revoke_connection(connection_id: str) -> ConnectionOut:
         return _fetch_connection_out(conn, updated)
 
 
+@router.post("/connections/{connection_id}/rotate")
+def rotate_connection_token(
+    connection_id: str,
+    ctx: OrgContext = Depends(require_permission("tokens:manage")),
+) -> dict:
+    """Rotate ingestion token for a connection, invalidating the previous token immediately."""
+    new_token = f"nr_live_{secrets.token_urlsafe(24)}"
+    t_hash = hash_token(new_token)
+    t_prefix = new_token[:12] + "..."
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM connections WHERE connection_id = ? AND organization_id = ?",
+            (connection_id, ctx.organization_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Connection '{connection_id}' not found")
+        conn.execute(
+            "UPDATE connections SET token_hash = ?, token_prefix = ?, status = 'waiting_for_telemetry', revoked_at = NULL WHERE connection_id = ?",
+            (t_hash, t_prefix, connection_id),
+        )
+    return {"connection_id": connection_id, "ingestion_token": new_token, "token_prefix": t_prefix}
+
+
 @router.get("/connections/{connection_id}/services", response_model=List[ConnectionServiceOut])
-def get_connection_services(connection_id: str) -> List[ConnectionServiceOut]:
+def get_connection_services(
+    connection_id: str,
+    ctx: OrgContext = Depends(require_permission("integrations:view")),
+) -> List[ConnectionServiceOut]:
     """List services automatically discovered from a connection's OTLP spans."""
     with db_session() as conn:
         exists = conn.execute(
-            "SELECT 1 FROM connections WHERE connection_id = ?", (connection_id,)
+            "SELECT 1 FROM connections WHERE connection_id = ? AND organization_id = ?",
+            (connection_id, ctx.organization_id),
         ).fetchone()
         if not exists:
             raise HTTPException(status_code=404, detail=f"Connection '{connection_id}' not found")
@@ -231,18 +284,32 @@ def get_connection_services(connection_id: str) -> List[ConnectionServiceOut]:
 
 
 @router.get("/telemetry/status", response_model=TelemetryStatusResponse)
-def get_telemetry_status() -> TelemetryStatusResponse:
-    """Return overall OTLP connection & discovery status."""
+def get_telemetry_status(ctx: OrgContext = Depends(get_org_context)) -> TelemetryStatusResponse:
+    """Return overall OTLP connection & discovery status for the active organization."""
     with db_session() as conn:
         active_conns = conn.execute(
-            "SELECT COUNT(*) AS c FROM connections WHERE status IN ('connected', 'incomplete_traces')"
+            "SELECT COUNT(*) AS c FROM connections WHERE organization_id = ? AND status IN ('connected', 'incomplete_traces')",
+            (ctx.organization_id,),
         ).fetchone()["c"]
-        total_conns = conn.execute("SELECT COUNT(*) AS c FROM connections").fetchone()["c"]
-        svc_cnt = conn.execute("SELECT COUNT(*) AS c FROM services").fetchone()["c"]
-        dep_cnt = conn.execute("SELECT COUNT(*) AS c FROM service_dependencies").fetchone()["c"]
-        trace_cnt = conn.execute("SELECT COUNT(*) AS c FROM traces").fetchone()["c"]
+        total_conns = conn.execute(
+            "SELECT COUNT(*) AS c FROM connections WHERE organization_id = ?",
+            (ctx.organization_id,),
+        ).fetchone()["c"]
+        svc_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM services WHERE organization_id = ?",
+            (ctx.organization_id,),
+        ).fetchone()["c"]
+        dep_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM service_dependencies WHERE organization_id = ?",
+            (ctx.organization_id,),
+        ).fetchone()["c"]
+        trace_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM traces WHERE organization_id = ?",
+            (ctx.organization_id,),
+        ).fetchone()["c"]
         last_row = conn.execute(
-            "SELECT MAX(last_telemetry_at) AS last_ts FROM connections"
+            "SELECT MAX(last_telemetry_at) AS last_ts FROM connections WHERE organization_id = ?",
+            (ctx.organization_id,),
         ).fetchone()
 
     if active_conns > 0:
@@ -263,18 +330,22 @@ def get_telemetry_status() -> TelemetryStatusResponse:
 
 
 @router.get("/telemetry/recent", response_model=List[RecentTelemetryItem])
-def get_recent_telemetry(limit: int = 20) -> List[RecentTelemetryItem]:
-    """Return recent traces received by NexRoot."""
+def get_recent_telemetry(
+    limit: int = 20,
+    ctx: OrgContext = Depends(get_org_context),
+) -> List[RecentTelemetryItem]:
+    """Return recent traces received by NexRoot for the active organization."""
     with db_session() as conn:
         rows = conn.execute(
             """
             SELECT trace_id, root_service, root_operation, span_count,
                    duration_ms, status, is_complete, telemetry_source, created_at
             FROM traces
+            WHERE organization_id = ?
             ORDER BY start_time_ns DESC
             LIMIT ?
             """,
-            (limit,),
+            (ctx.organization_id, limit),
         ).fetchall()
     return [
         RecentTelemetryItem(
@@ -320,3 +391,46 @@ def receive_otlp_traces_root(
         "ingested_traces": ingest_res.ingested_traces,
         "ingested_spans": ingest_res.ingested_spans,
     }
+
+
+@router.get("/telemetry/stream")
+async def stream_live_telemetry(
+    request: Request,
+    token: Optional[str] = Query(default=None),
+    org_id: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None),
+    x_organization_id: Optional[str] = Header(default=None, alias="X-Organization-Id"),
+):
+    """Server-Sent Events (SSE) stream for immediate live telemetry & root-cause updates."""
+    auth_header = authorization or (f"Bearer {token}" if token else None)
+    user = get_current_user(authorization=auth_header)
+    ctx = get_org_context(
+        x_organization_id=x_organization_id or org_id,
+        user=user,
+    )
+
+    queue = live_broker.subscribe(ctx.organization_id)
+
+    async def event_generator():
+        try:
+            yield f"event: connected\ndata: {{\"organization_id\": \"{ctx.organization_id}\"}}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    yield f"data: {payload}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            live_broker.unsubscribe(ctx.organization_id, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

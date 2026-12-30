@@ -8,6 +8,8 @@ __pycache__/
 *.sqlite3
 backend/data/
 .env
+backend/firebase-service-account.json
+*firebase-adminsdk*.json
 
 # Node / Frontend
 frontend/node_modules/
