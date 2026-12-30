@@ -1,31 +1,32 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { useAppSettings } from './hooks/useAppSettings';
 import { IS_DEMO_MODE } from './lib/firebase';
 import { DashboardLayout } from './layouts/DashboardLayout';
-import { ConnectInfrastructurePage } from './pages/ConnectInfrastructurePage';
-import { FaultLabPage } from './pages/FaultLabPage';
-import { HelpPage } from './pages/HelpPage';
-import { IncidentsPage } from './pages/IncidentsPage';
-import { MetricsPage } from './pages/MetricsPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { RootCausePage } from './pages/RootCausePage';
-import { SettingsPage } from './pages/SettingsPage';
-import { TeamPage } from './pages/TeamPage';
-import { TimelinePage } from './pages/TimelinePage';
-import { TopologyPage } from './pages/TopologyPage';
-import { TracesPage } from './pages/TracesPage';
-import { AccessDeniedPage } from './pages/auth/AccessDeniedPage';
-import { AcceptInvitePage } from './pages/auth/AcceptInvitePage';
-import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
-import { LoginPage } from './pages/auth/LoginPage';
-import { OnboardingPage } from './pages/auth/OnboardingPage';
-import { RegisterPage } from './pages/auth/RegisterPage';
-import { SelectWorkspacePage } from './pages/auth/SelectWorkspacePage';
-import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
 import { nexrootApi } from './services/api';
+
+const ConnectInfrastructurePage = lazy(() => import('./pages/ConnectInfrastructurePage').then((m) => ({ default: m.ConnectInfrastructurePage })));
+const FaultLabPage = lazy(() => import('./pages/FaultLabPage').then((m) => ({ default: m.FaultLabPage })));
+const HelpPage = lazy(() => import('./pages/HelpPage').then((m) => ({ default: m.HelpPage })));
+const IncidentsPage = lazy(() => import('./pages/IncidentsPage').then((m) => ({ default: m.IncidentsPage })));
+const MetricsPage = lazy(() => import('./pages/MetricsPage').then((m) => ({ default: m.MetricsPage })));
+const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const RootCausePage = lazy(() => import('./pages/RootCausePage').then((m) => ({ default: m.RootCausePage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const TeamPage = lazy(() => import('./pages/TeamPage').then((m) => ({ default: m.TeamPage })));
+const TimelinePage = lazy(() => import('./pages/TimelinePage').then((m) => ({ default: m.TimelinePage })));
+const TopologyPage = lazy(() => import('./pages/TopologyPage').then((m) => ({ default: m.TopologyPage })));
+const TracesPage = lazy(() => import('./pages/TracesPage').then((m) => ({ default: m.TracesPage })));
+const AccessDeniedPage = lazy(() => import('./pages/auth/AccessDeniedPage').then((m) => ({ default: m.AccessDeniedPage })));
+const AcceptInvitePage = lazy(() => import('./pages/auth/AcceptInvitePage').then((m) => ({ default: m.AcceptInvitePage })));
+const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })));
+const LoginPage = lazy(() => import('./pages/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
+const OnboardingPage = lazy(() => import('./pages/auth/OnboardingPage').then((m) => ({ default: m.OnboardingPage })));
+const RegisterPage = lazy(() => import('./pages/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
+const SelectWorkspacePage = lazy(() => import('./pages/auth/SelectWorkspacePage').then((m) => ({ default: m.SelectWorkspacePage })));
+const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })));
 
 const AppRoutes: React.FC = () => {
   const { settings, resolvedTheme, updateSetting, resetSettings } = useAppSettings();
@@ -54,7 +55,14 @@ const AppRoutes: React.FC = () => {
   const orgKey = activeWorkspace?.organization_id || 'no-org';
 
   return (
-    <Routes>
+    <Suspense
+      fallback={
+        <div className="flex h-screen items-center justify-center bg-[#F1F5F9] text-sm font-medium text-slate-500">
+          Loading NexRoot...
+        </div>
+      }
+    >
+      <Routes>
       {/* Public Auth Routes */}
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
@@ -131,7 +139,8 @@ const AppRoutes: React.FC = () => {
 
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
-    </Routes>
+      </Routes>
+    </Suspense>
   );
 };
 

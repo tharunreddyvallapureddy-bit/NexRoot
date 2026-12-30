@@ -1,5 +1,7 @@
+import threading
+import time
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from fastapi import Depends, Header, HTTPException
 
@@ -89,6 +91,26 @@ def get_current_user(authorization: Optional[str] = Header(default=None)) -> Aut
     )
 
 
+_ORG_CTX_CACHE_TTL_SEC = 30.0
+_org_ctx_cache_lock = threading.Lock()
+_org_ctx_cache: Dict[Tuple[str, str], Tuple[float, OrgContext]] = {}
+
+
+def invalidate_org_context_cache(uid: Optional[str] = None, organization_id: Optional[str] = None) -> None:
+    """Invalidate cached OrgContext entries on membership, role, or subscription changes."""
+    with _org_ctx_cache_lock:
+        if uid is None and organization_id is None:
+            _org_ctx_cache.clear()
+            return
+        keys = [
+            k
+            for k in _org_ctx_cache
+            if (uid is None or k[0] == uid) and (organization_id is None or k[1] == organization_id)
+        ]
+        for k in keys:
+            _org_ctx_cache.pop(k, None)
+
+
 def get_org_context(
     x_organization_id: Optional[str] = Header(default=None, alias="X-Organization-Id"),
     user: AuthContext = Depends(get_current_user),
@@ -96,6 +118,22 @@ def get_org_context(
     """Validate that the authenticated user is an active member of X-Organization-Id."""
     if not x_organization_id:
         raise HTTPException(status_code=400, detail="Missing X-Organization-Id header.")
+
+    cache_key = (user.uid, x_organization_id)
+    now = time.monotonic()
+    with _org_ctx_cache_lock:
+        cached = _org_ctx_cache.get(cache_key)
+        if cached and cached[0] > now:
+            cached_ctx = cached[1]
+            return OrgContext(
+                user=user,
+                organization_id=cached_ctx.organization_id,
+                organization_name=cached_ctx.organization_name,
+                role=cached_ctx.role,
+                assigned_service_ids=list(cached_ctx.assigned_service_ids),
+                subscription_status=cached_ctx.subscription_status,
+                is_demo_org=cached_ctx.is_demo_org,
+            )
 
     db = get_firestore()
     member_ref = (
@@ -130,7 +168,7 @@ def get_org_context(
         or bool(org_data.get("isHackathonDemo", False))
         or x_organization_id in {"ORG-1001", "ORG-1002", "ORG-1003"}
     )
-    return OrgContext(
+    ctx = OrgContext(
         user=user,
         organization_id=x_organization_id,
         organization_name=str(org_data.get("organizationName") or x_organization_id),
@@ -139,6 +177,9 @@ def get_org_context(
         subscription_status=sub_status,
         is_demo_org=is_demo,
     )
+    with _org_ctx_cache_lock:
+        _org_ctx_cache[cache_key] = (now + _ORG_CTX_CACHE_TTL_SEC, ctx)
+    return ctx
 
 
 def require_active_subscription(ctx: OrgContext = Depends(get_org_context)) -> OrgContext:

@@ -13,6 +13,7 @@ from app.core.auth import (
     OrgContext,
     get_current_user,
     get_org_context,
+    invalidate_org_context_cache,
     require_permission,
 )
 from app.core.firebase import get_firestore, record_firestore_op
@@ -332,6 +333,7 @@ def update_member(
     record_firestore_op("writes", 1)
     _write_audit(db, ctx.organization_id, ctx, "member.updated", "member", target_uid)
 
+    invalidate_org_context_cache(target_uid, ctx.organization_id)
     updated = (target_ref.get().to_dict() or {})
     record_firestore_op("reads", 1)
     return MemberOut(
@@ -368,6 +370,7 @@ def remove_member(
 
     target_ref.delete()
     record_firestore_op("deletes", 1)
+    invalidate_org_context_cache(target_uid, ctx.organization_id)
     _write_audit(db, ctx.organization_id, ctx, "member.removed", "member", target_uid)
     return {"status": "removed", "uid": target_uid}
 
